@@ -54,6 +54,17 @@ HOST=127.0.0.1 PORT=3800 ./start.sh start
 
 Open `http://127.0.0.1:3800` or the `http://<LAN_IP>:3800` URL printed by `./start.sh status`. Run `npm start` to launch in the foreground.
 
+### Run as a `systemd` User Service
+
+Copy [deploy/training-pulse.service.example](deploy/training-pulse.service.example), adjust paths if needed, and enable the background service:
+
+```bash
+mkdir -p ~/.config/systemd/user
+cp deploy/training-pulse.service.example ~/.config/systemd/user/training-pulse.service
+systemctl --user daemon-reload
+systemctl --user enable --now training-pulse.service
+```
+
 ### Completion Webhook (`POST /api/notify`)
 
 Notify the console when a training stage completes to refresh host telemetry and run a Shadow Fork sync immediately:
@@ -93,6 +104,7 @@ Configure the server through environment variables and `${DATA_DIR}/config.json`
 - `src/store.js`: Atomic JSON persistence for `config.json` / `state.json` and `~/.ssh/config` discovery.
 - `src/site_assistant.js`, `src/site_terminal.js`, `src/pty_bridge.py`: Built-in web AI assistant and RFC 6455 WebSocket PTY bridge.
 - `public/`: Build-free static frontend (three-column workbench, multi-stage Gantt timeline, per-server GPU cards, detail drawer, management modals, and `public/vendor/xterm/`).
+- `deploy/training-pulse.service.example`: Parameterized `systemd --user` unit template for persistent background execution.
 
 Key endpoints include `GET /api/health`, `GET /api/state`, `GET /api/events` (SSE), `POST /api/telemetry/refresh`, `POST /api/servers`, `POST /api/panes/pin`, `POST /api/query`, `POST /api/query-all`, `POST /api/notify`, `POST /api/interventions/ack`, `PUT /api/settings`, and `WS /api/assistant/terminal/ws`.
 

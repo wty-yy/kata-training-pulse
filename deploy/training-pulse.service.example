@@ -1,0 +1,36 @@
+# systemd --user service unit template for kata-training-pulse
+#
+# Quick install (adjust `%h/kata-training-pulse` or Node.js binary path if needed):
+#   mkdir -p ~/.config/systemd/user
+#   cp deploy/training-pulse.service.example ~/.config/systemd/user/training-pulse.service
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now training-pulse.service
+#
+# View logs:
+#   journalctl --user -u training-pulse.service -f
+#
+# Keep running after SSH/desktop logout (optional):
+#   loginctl enable-linger "$USER"
+
+[Unit]
+Description=Kata Training Pulse - Multi-Server AI Training & Intervention Console
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/kata-training-pulse
+# If using nvm, prepend your Node 22+ binary directory to PATH or set ExecStart directly to that node binary.
+Environment=HOST=0.0.0.0
+Environment=PORT=3800
+Environment=PATH=%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/usr/bin/env node %h/kata-training-pulse/src/server.js
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=15
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

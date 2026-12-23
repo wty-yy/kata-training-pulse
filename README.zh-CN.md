@@ -54,6 +54,17 @@ HOST=127.0.0.1 PORT=3800 ./start.sh start
 
 启动后访问 `http://127.0.0.1:3800` 或 `./start.sh status` 输出的 `http://<LAN_IP>:3800`，也可以通过 `npm start` 直接在前台运行。
 
+### 作为 `systemd` 用户服务运行
+
+复制 [deploy/training-pulse.service.example](deploy/training-pulse.service.example) 并按需调整路径后启用后台常驻服务：
+
+```bash
+mkdir -p ~/.config/systemd/user
+cp deploy/training-pulse.service.example ~/.config/systemd/user/training-pulse.service
+systemctl --user daemon-reload
+systemctl --user enable --now training-pulse.service
+```
+
 ### 训练完成 Webhook 通知
 
 训练脚本结束某一阶段时，可向服务推送通知以立即刷新对应主机遥测并执行 Shadow Fork 分析：
@@ -93,6 +104,7 @@ curl -fsS -X POST http://127.0.0.1:3800/api/notify \
 - `src/store.js`：原子写入 `config.json` / `state.json` 与 `~/.ssh/config` 主机发现。
 - `src/site_assistant.js`、`src/site_terminal.js`、`src/pty_bridge.py`：内置网页 AI 助手与 RFC 6455 WebSocket PTY 终端桥接。
 - `public/`：无构建静态前端（三栏工作台、多阶段甘特图、主机 GPU 卡片、详情抽屉、管理弹窗与 `public/vendor/xterm/`）。
+- `deploy/training-pulse.service.example`：参数化 `systemd --user` 单元模板，用于后台常驻运行。
 
 核心接口包括 `GET /api/health`、`GET /api/state`、`GET /api/events`（SSE）、`POST /api/telemetry/refresh`、`POST /api/servers`、`POST /api/panes/pin`、`POST /api/query`、`POST /api/query-all`、`POST /api/notify`、`POST /api/interventions/ack`、`PUT /api/settings` 以及 `WS /api/assistant/terminal/ws`。
 
