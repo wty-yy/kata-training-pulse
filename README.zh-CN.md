@@ -4,18 +4,18 @@
   <p><a href="README.md">🌎 English</a>&nbsp;&nbsp;·&nbsp;&nbsp;<strong>🇨🇳 中文</strong></p>
 </div>
 
-该仓库属于 `kata-*` AI 工具栈，提供零 npm 依赖的 Node.js 22+ 网页控制台，用于跨 SSH 服务器汇总 GPU 与 tmux 训练状态，以默认无侵入的 Shadow Fork 方式分析监控中的 AI 会话（`agy`、`codex`、`claude`、`opencode`、`gemini`），并在多阶段甘特时间线与消息队列中跟踪人工介入节点。
+该仓库属于 `kata-*` AI 工具栈，提供零 npm 依赖的 Node.js 22+ 网页控制台，用于跨 SSH 服务器汇总 GPU 与 tmux 训练状态，以默认无侵入的 Shadow Fork 方式分析监控中的 AI 会话（`agy`、`codex`、`claude`、`opencode`），并在多阶段甘特时间线与消息队列中跟踪人工介入节点。
 
 ## 界面预览
 
 <table>
   <tr>
-    <th width="75%">桌面端</th>
-    <th width="25%">移动端</th>
+    <th width="76%">桌面端</th>
+    <th width="24%">移动端</th>
   </tr>
   <tr>
-    <td align="center"><img src="docs/assets/desktop-zh.png" alt="桌面端控制台预览（中文）" width="100%"></td>
-    <td align="center"><img src="docs/assets/mobile-zh.png" alt="移动端控制台预览（中文）" width="100%"></td>
+    <td align="center"><img src="docs/assets/desktop-zh.png" alt="桌面端控制台预览（中文）" height="420"></td>
+    <td align="center"><img src="docs/assets/mobile-zh.png" alt="移动端控制台预览（中文）" height="420"></td>
   </tr>
 </table>
 

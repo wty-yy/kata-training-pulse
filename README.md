@@ -4,18 +4,18 @@
   <p><strong>🌎 English</strong>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="README.zh-CN.md">🇨🇳 中文</a></p>
 </div>
 
-Part of the `kata-*` AI tool stack, this repository provides a zero-npm-dependency Node.js 22+ web console that aggregates GPU and tmux training telemetry across SSH servers, analyzes supervising AI sessions (`agy`, `codex`, `claude`, `opencode`, `gemini`) via non-intrusive Shadow Fork reads by default, and tracks upcoming human intervention points on a multi-stage Gantt timeline and priority queue.
+Part of the `kata-*` AI tool stack, this repository provides a zero-npm-dependency Node.js 22+ web console that aggregates GPU and tmux training telemetry across SSH servers, analyzes supervising AI sessions (`agy`, `codex`, `claude`, `opencode`) via non-intrusive Shadow Fork reads by default, and tracks upcoming human intervention points on a multi-stage Gantt timeline and priority queue.
 
 ## Preview
 
 <table>
   <tr>
-    <th width="75%">Desktop</th>
-    <th width="25%">Mobile</th>
+    <th width="76%">Desktop</th>
+    <th width="24%">Mobile</th>
   </tr>
   <tr>
-    <td align="center"><img src="docs/assets/desktop-en.png" alt="Desktop dashboard preview (English)" width="100%"></td>
-    <td align="center"><img src="docs/assets/mobile-en.png" alt="Mobile dashboard preview (English)" width="100%"></td>
+    <td align="center"><img src="docs/assets/desktop-en.png" alt="Desktop dashboard preview (English)" height="420"></td>
+    <td align="center"><img src="docs/assets/mobile-en.png" alt="Mobile dashboard preview (English)" height="420"></td>
   </tr>
 </table>
 
