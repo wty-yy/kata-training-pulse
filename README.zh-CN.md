@@ -108,16 +108,6 @@ curl -fsS -X POST http://127.0.0.1:3800/api/notify \
 
 核心接口包括 `GET /api/health`、`GET /api/state`、`GET /api/events`（SSE）、`POST /api/telemetry/refresh`、`POST /api/servers`、`POST /api/panes/pin`、`POST /api/query`、`POST /api/query-all`、`POST /api/notify`、`POST /api/interventions/ack`、`PUT /api/settings` 以及 `WS /api/assistant/terminal/ws`。
 
-## 测试与校验
-
-```bash
-# 校验全部服务端模块语法
-npm run check
-
-# 运行单元测试套件
-npm test
-```
-
 ---
 
 属于 [Kata AI Stack](https://github.com/wty-yy/kata-portal) 工具栈。

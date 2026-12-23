@@ -108,16 +108,6 @@ Configure the server through environment variables and `${DATA_DIR}/config.json`
 
 Key endpoints include `GET /api/health`, `GET /api/state`, `GET /api/events` (SSE), `POST /api/telemetry/refresh`, `POST /api/servers`, `POST /api/panes/pin`, `POST /api/query`, `POST /api/query-all`, `POST /api/notify`, `POST /api/interventions/ack`, `PUT /api/settings`, and `WS /api/assistant/terminal/ws`.
 
-## Testing
-
-```bash
-# Syntax-check all server modules
-npm run check
-
-# Run the unit test suite
-npm test
-```
-
 ---
 
 Part of the [Kata AI Stack](https://github.com/wty-yy/kata-portal) suite.
