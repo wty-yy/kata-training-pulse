@@ -2,9 +2,15 @@
   <h1>Kata Training Pulse</h1>
   <p><strong>零依赖 Node.js 多服务器 GPU 训练监控、Shadow Fork 只读 AI 进度分析与人工介入调度控制台</strong></p>
   <p><a href="README.md">🌎 English</a>&nbsp;&nbsp;·&nbsp;&nbsp;<strong>🇨🇳 中文</strong></p>
+  <p>
+    <a href="https://github.com/wty-yy/kata-portal"><img src="https://img.shields.io/badge/Kata_AI_Tool_Stack-kata--portal-2563EB?style=flat-square&logo=stackblitz&logoColor=white" alt="Kata AI Tool Stack"></a>
+    <img src="https://img.shields.io/badge/OS-Linux-334155?style=flat-square&logo=linux&logoColor=white" alt="OS: Linux">
+    <img src="https://img.shields.io/badge/Node.js-22%2B-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js 22+">
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-16A34A?style=flat-square" alt="License: MIT"></a>
+  </p>
 </div>
 
-该仓库属于 **Kata AI Tool Stack**（统一主面板见 [kata-portal](https://github.com/wty-yy/kata-portal)），提供零 npm 依赖的 Node.js 22+ 网页控制台，用于跨 SSH 服务器汇总 GPU 与 tmux 训练状态，以默认无侵入的 Shadow Fork 方式分析监控中的 AI 会话（`agy`、`codex`、`claude`、`opencode`），并在多阶段甘特时间线与消息队列中跟踪人工介入节点。
+该仓库属于 **Kata AI Tool Stack**，提供零 npm 依赖的 Node.js 22+ 网页控制台，用于跨 SSH 服务器汇总 GPU 与 tmux 训练状态，以默认无侵入的 Shadow Fork 方式分析监控中的 AI 会话（`agy`、`codex`、`claude`、`opencode`），并在多阶段甘特时间线与消息队列中跟踪人工介入节点。
 
 ## 界面预览
 

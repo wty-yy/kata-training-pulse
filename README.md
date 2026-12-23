@@ -2,9 +2,15 @@
   <h1>Kata Training Pulse</h1>
   <p><strong>Zero-dependency Node.js web console for multi-server GPU training telemetry, Shadow Fork AI progress analysis, and human intervention tracking</strong></p>
   <p><strong>🌎 English</strong>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="README.zh-CN.md">🇨🇳 中文</a></p>
+  <p>
+    <a href="https://github.com/wty-yy/kata-portal"><img src="https://img.shields.io/badge/Kata_AI_Tool_Stack-kata--portal-2563EB?style=flat-square&logo=stackblitz&logoColor=white" alt="Kata AI Tool Stack"></a>
+    <img src="https://img.shields.io/badge/OS-Linux-334155?style=flat-square&logo=linux&logoColor=white" alt="OS: Linux">
+    <img src="https://img.shields.io/badge/Node.js-22%2B-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js 22+">
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-16A34A?style=flat-square" alt="License: MIT"></a>
+  </p>
 </div>
 
-Part of the **Kata AI Tool Stack** (unified portal: [kata-portal](https://github.com/wty-yy/kata-portal)), this repository provides a zero-npm-dependency Node.js 22+ web console that aggregates GPU and tmux training telemetry across SSH servers, analyzes supervising AI sessions (`agy`, `codex`, `claude`, `opencode`) via non-intrusive Shadow Fork reads by default, and tracks upcoming human intervention points on a multi-stage Gantt timeline and priority queue.
+Part of the **Kata AI Tool Stack**, this repository provides a zero-npm-dependency Node.js 22+ web console that aggregates GPU and tmux training telemetry across SSH servers, analyzes supervising AI sessions (`agy`, `codex`, `claude`, `opencode`) via non-intrusive Shadow Fork reads by default, and tracks upcoming human intervention points on a multi-stage Gantt timeline and priority queue.
 
 ## Preview
 
