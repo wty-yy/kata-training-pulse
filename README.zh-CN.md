@@ -4,7 +4,7 @@
   <p><a href="README.md">🌎 English</a>&nbsp;&nbsp;·&nbsp;&nbsp;<strong>🇨🇳 中文</strong></p>
 </div>
 
-该仓库属于 `kata-*` AI 工具栈，提供零 npm 依赖的 Node.js 22+ 网页控制台，用于跨 SSH 服务器汇总 GPU 与 tmux 训练状态，以默认无侵入的 Shadow Fork 方式分析监控中的 AI 会话（`agy`、`codex`、`claude`、`opencode`），并在多阶段甘特时间线与消息队列中跟踪人工介入节点。
+该仓库属于 **Kata AI Tool Stack**（统一主面板见 [kata-portal](https://github.com/wty-yy/kata-portal)），提供零 npm 依赖的 Node.js 22+ 网页控制台，用于跨 SSH 服务器汇总 GPU 与 tmux 训练状态，以默认无侵入的 Shadow Fork 方式分析监控中的 AI 会话（`agy`、`codex`、`claude`、`opencode`），并在多阶段甘特时间线与消息队列中跟踪人工介入节点。
 
 ## 界面预览
 
@@ -110,4 +110,4 @@ curl -fsS -X POST http://127.0.0.1:3800/api/notify \
 
 ---
 
-属于 [Kata AI Stack](https://github.com/wty-yy/kata-portal) 工具栈。
+属于 **Kata AI Tool Stack** — 完整工具栈与统一主面板见 [kata-portal](https://github.com/wty-yy/kata-portal)。

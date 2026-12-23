@@ -4,7 +4,7 @@
   <p><strong>🌎 English</strong>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="README.zh-CN.md">🇨🇳 中文</a></p>
 </div>
 
-Part of the `kata-*` AI tool stack, this repository provides a zero-npm-dependency Node.js 22+ web console that aggregates GPU and tmux training telemetry across SSH servers, analyzes supervising AI sessions (`agy`, `codex`, `claude`, `opencode`) via non-intrusive Shadow Fork reads by default, and tracks upcoming human intervention points on a multi-stage Gantt timeline and priority queue.
+Part of the **Kata AI Tool Stack** (unified portal: [kata-portal](https://github.com/wty-yy/kata-portal)), this repository provides a zero-npm-dependency Node.js 22+ web console that aggregates GPU and tmux training telemetry across SSH servers, analyzes supervising AI sessions (`agy`, `codex`, `claude`, `opencode`) via non-intrusive Shadow Fork reads by default, and tracks upcoming human intervention points on a multi-stage Gantt timeline and priority queue.
 
 ## Preview
 
@@ -110,4 +110,4 @@ Key endpoints include `GET /api/health`, `GET /api/state`, `GET /api/events` (SS
 
 ---
 
-Part of the [Kata AI Stack](https://github.com/wty-yy/kata-portal) suite.
+Part of the **Kata AI Tool Stack** — see the unified portal [kata-portal](https://github.com/wty-yy/kata-portal) for the full suite.
