@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DATA_DIR="${DATA_DIR:-$APP_DIR/data}"
 SSH_CTL_DIR="$DATA_DIR/ssh_ctl"
 PID_FILE="$DATA_DIR/server.pid"

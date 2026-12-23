@@ -46,19 +46,19 @@ cd kata-training-pulse
 mkdir -p data && cp config.example.json data/config.json
 
 # Start on 0.0.0.0:3800 by default (accessible locally and over LAN)
-./start.sh start
+./scripts/start.sh start
 
 # Restrict to localhost only
-HOST=127.0.0.1 PORT=3800 ./start.sh start
+HOST=127.0.0.1 PORT=3800 ./scripts/start.sh start
 
 # Lifecycle commands
-./start.sh status
-./start.sh logs -f
-./start.sh restart
-./start.sh stop
+./scripts/start.sh status
+./scripts/start.sh logs -f
+./scripts/start.sh restart
+./scripts/start.sh stop
 ```
 
-Open `http://127.0.0.1:3800` or the `http://<LAN_IP>:3800` URL printed by `./start.sh status`. Run `npm start` to launch in the foreground.
+Open `http://127.0.0.1:3800` or the `http://<LAN_IP>:3800` URL printed by `./scripts/start.sh status`. Run `npm start` to launch in the foreground.
 
 ### Run as a `systemd` User Service
 
@@ -100,7 +100,7 @@ Configure the server through environment variables and `${DATA_DIR}/config.json`
 | `TRAINING_PULSE_TMUX_SESSION` | `trainmon_site_ai` | Local tmux session name used by the embedded web AI terminal |
 | `AGY_READONLY_MODEL` | `gemini-4-hydrogen-low` | Default model for local headless Shadow Fork analysis |
 | `AGY_READONLY_CONCURRENCY` | `6` | Maximum concurrent local Shadow Fork analyses |
-| `NODE_BIN` | `node` | Node.js binary invoked by `start.sh` |
+| `NODE_BIN` | `node` | Node.js binary invoked by `scripts/start.sh` |
 
 ## Layout & Key Endpoints
 
@@ -110,6 +110,7 @@ Configure the server through environment variables and `${DATA_DIR}/config.json`
 - `src/store.js`: Atomic JSON persistence for `config.json` / `state.json` and `~/.ssh/config` discovery.
 - `src/site_assistant.js`, `src/site_terminal.js`, `src/pty_bridge.py`: Built-in web AI assistant and RFC 6455 WebSocket PTY bridge.
 - `public/`: Build-free static frontend (three-column workbench, multi-stage Gantt timeline, per-server GPU cards, detail drawer, management modals, and `public/vendor/xterm/`).
+- `scripts/start.sh`: Background lifecycle manager (`start`, `stop`, `restart`, `status`, `logs`).
 - `deploy/training-pulse.service.example`: Parameterized `systemd --user` unit template for persistent background execution.
 
 Key endpoints include `GET /api/health`, `GET /api/state`, `GET /api/events` (SSE), `POST /api/telemetry/refresh`, `POST /api/servers`, `POST /api/panes/pin`, `POST /api/query`, `POST /api/query-all`, `POST /api/notify`, `POST /api/interventions/ack`, `PUT /api/settings`, and `WS /api/assistant/terminal/ws`.

@@ -3,7 +3,9 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Training Pulse — Multi-server AI training monitor and human intervention command console",
+  "description": "Kata Training Pulse — Multi-server AI training monitor and human intervention command console",
+  "license": "MIT",
+  "repository": "https://github.com/wty-yy/kata-training-pulse",
   "engines": {
     "node": ">=22.0.0"
   },

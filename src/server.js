@@ -3060,7 +3060,7 @@ export function createAppServer(opts = {}) {
       });
     }
 
-    // POST /api/assistant/restart — restart Training Pulse backend via detached start.sh restart
+    // POST /api/assistant/restart — restart Training Pulse backend via detached scripts/start.sh restart
     if (method === 'POST' && pathname === '/api/assistant/restart') {
       sendJson(res, 200, { ok: true, restarting: true });
       const restartTimer = setTimeout(() => {
@@ -3073,7 +3073,7 @@ export function createAppServer(opts = {}) {
           return;
         }
         try {
-          const child = spawn('bash', [path.join(PROJECT_ROOT, 'start.sh'), 'restart'], {
+          const child = spawn('bash', [path.join(PROJECT_ROOT, 'scripts', 'start.sh'), 'restart'], {
             cwd: PROJECT_ROOT,
             env: process.env,
             detached: true,

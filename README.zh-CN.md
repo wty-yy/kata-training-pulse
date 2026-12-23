@@ -46,19 +46,19 @@ cd kata-training-pulse
 mkdir -p data && cp config.example.json data/config.json
 
 # 默认监听 0.0.0.0:3800（本机与局域网均可访问）
-./start.sh start
+./scripts/start.sh start
 
 # 仅限本机访问
-HOST=127.0.0.1 PORT=3800 ./start.sh start
+HOST=127.0.0.1 PORT=3800 ./scripts/start.sh start
 
 # 常用生命周期管理命令
-./start.sh status
-./start.sh logs -f
-./start.sh restart
-./start.sh stop
+./scripts/start.sh status
+./scripts/start.sh logs -f
+./scripts/start.sh restart
+./scripts/start.sh stop
 ```
 
-启动后访问 `http://127.0.0.1:3800` 或 `./start.sh status` 输出的 `http://<LAN_IP>:3800`，也可以通过 `npm start` 直接在前台运行。
+启动后访问 `http://127.0.0.1:3800` 或 `./scripts/start.sh status` 输出的 `http://<LAN_IP>:3800`，也可以通过 `npm start` 直接在前台运行。
 
 ### 作为 `systemd` 用户服务运行
 
@@ -100,7 +100,7 @@ curl -fsS -X POST http://127.0.0.1:3800/api/notify \
 | `TRAINING_PULSE_TMUX_SESSION` | `trainmon_site_ai` | 内置网页 AI 交互终端使用的本地 tmux 会话名 |
 | `AGY_READONLY_MODEL` | `gemini-4-hydrogen-low` | Shadow Fork 本地无头分析使用的默认模型 |
 | `AGY_READONLY_CONCURRENCY` | `6` | Shadow Fork 本地并发分析上限 |
-| `NODE_BIN` | `node` | `start.sh` 启动服务时调用的 Node.js 可执行文件 |
+| `NODE_BIN` | `node` | `scripts/start.sh` 启动服务时调用的 Node.js 可执行文件 |
 
 ## 目录与主要接口
 
@@ -110,6 +110,7 @@ curl -fsS -X POST http://127.0.0.1:3800/api/notify \
 - `src/store.js`：原子写入 `config.json` / `state.json` 与 `~/.ssh/config` 主机发现。
 - `src/site_assistant.js`、`src/site_terminal.js`、`src/pty_bridge.py`：内置网页 AI 助手与 RFC 6455 WebSocket PTY 终端桥接。
 - `public/`：无构建静态前端（三栏工作台、多阶段甘特图、主机 GPU 卡片、详情抽屉、管理弹窗与 `public/vendor/xterm/`）。
+- `scripts/start.sh`：后台生命周期管理脚本（`start`、`stop`、`restart`、`status`、`logs`）。
 - `deploy/training-pulse.service.example`：参数化 `systemd --user` 单元模板，用于后台常驻运行。
 
 核心接口包括 `GET /api/health`、`GET /api/state`、`GET /api/events`（SSE）、`POST /api/telemetry/refresh`、`POST /api/servers`、`POST /api/panes/pin`、`POST /api/query`、`POST /api/query-all`、`POST /api/notify`、`POST /api/interventions/ack`、`PUT /api/settings` 以及 `WS /api/assistant/terminal/ws`。
