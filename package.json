@@ -1,0 +1,15 @@
+{
+  "name": "kata-training-pulse",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Training Pulse — Multi-server AI training monitor and human intervention command console",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test tests/*.test.js",
+    "check": "node --check src/schema.js && node --check src/store.js && node --check src/server.js && node --check src/ssh_collector.js && node --check src/ai_querier.js && node --check src/http_opt.js && node --check src/site_assistant.js && node --check src/site_terminal.js"
+  }
+}

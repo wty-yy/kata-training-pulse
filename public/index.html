@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+  <title>Training Pulse · Multi-Server AI Training & Intervention Console</title>
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('training_pulse_theme');
+        document.documentElement.dataset.theme = (t === 'dark' || t === 'light') ? t : 'light';
+      } catch (e) {
+        document.documentElement.dataset.theme = 'light';
+      }
+      try {
+        var pick = function (raw) {
+          if (!raw) return null;
+          var v = String(raw).trim().toLowerCase().replace(/_/g, '-');
+          if (v === 'zh' || v.indexOf('zh-') === 0) return 'zh-CN';
+          if (v === 'en' || v.indexOf('en-') === 0) return 'en';
+          return null;
+        };
+        var params = new URLSearchParams(window.location.search || '');
+        var lang = pick(params.get('lang'))
+          || pick(localStorage.getItem('training_pulse_lang'))
+          || (pick(navigator.language || '') === 'zh-CN' ? 'zh-CN' : 'en');
+        document.documentElement.lang = lang;
+        if (lang === 'zh-CN') {
+          document.title = 'Training Pulse · 多服务器 AI 训练与人工介入控制台';
+        }
+      } catch (e) {
+        document.documentElement.lang = 'en';
+      }
+    })();
+  </script>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232563eb' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2' y='2' width='20' height='20' rx='4' fill='%23ffffff' stroke='%23cbd5e1'/%3E%3Cpath d='M5 13h3l2-5 3 9 2-4h4'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Command Bar -->
+    <header class="topbar" id="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <svg class="brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 12h4l2.5-6 4 12 2.5-6H21"/>
+          </svg>
+          <span class="brand-name">Training Pulse</span>
+        </div>
+        <div class="conn-indicator" id="sse-indicator" title="Real-time SSE connection status" data-i18n-title="topbar.sseTitle">
+          <span class="status-dot dot-muted" id="sse-dot"></span>
+          <span class="conn-label" id="sse-label" data-i18n="topbar.sseConnecting">Connecting</span>
+        </div>
+        <span class="topbar-meta mono tabular-nums" id="last-poll-time" title="Latest server telemetry poll time" data-i18n-title="topbar.pollTimeTitle">Poll --:--:--</span>
+      </div>
+
+      <div class="topbar-kpis" id="topbar-kpis" aria-label="Key metrics" data-i18n-aria-label="topbar.kpisAria">
+        <div class="kpi-gpu-trigger"
+             id="kpi-gpu-trigger"
+             role="button"
+             tabindex="0"
+             aria-haspopup="true"
+             aria-expanded="false"
+             aria-controls="gpu-overview-popover"
+             title="Hover or click for an all-host GPU availability overview"
+             data-i18n-title="topbar.gpuTriggerTitle">
+          <svg class="kpi-gpu-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="2" width="5" height="5" rx="1"/>
+            <rect x="9" y="2" width="5" height="5" rx="1"/>
+            <rect x="2" y="9" width="5" height="5" rx="1"/>
+            <rect x="9" y="9" width="5" height="5" rx="1"/>
+          </svg>
+          <div class="kpi-item">
+            <span class="kpi-label" data-i18n="topbar.kpiServers">Hosts</span>
+            <span class="kpi-value mono tabular-nums" id="kpi-servers">--/--</span>
+          </div>
+          <div class="kpi-divider" aria-hidden="true"></div>
+          <div class="kpi-item" id="kpi-gpus-wrap">
+            <span class="kpi-label" data-i18n="topbar.kpiGpus">GPUs</span>
+            <span class="kpi-value mono tabular-nums" id="kpi-gpus">--/--</span>
+          </div>
+          <span class="kpi-caret-badge" aria-hidden="true">
+            <svg class="kpi-caret" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 4.5L6 7.5L9 4.5"/>
+            </svg>
+          </span>
+        </div>
+        <div class="kpi-divider" aria-hidden="true"></div>
+        <div class="kpi-item">
+          <span class="kpi-label" data-i18n="topbar.kpiTasks">Tasks</span>
+          <span class="kpi-value mono tabular-nums" id="kpi-tasks">0</span>
+        </div>
+        <div class="kpi-divider" aria-hidden="true"></div>
+        <div class="kpi-item" id="kpi-interventions-wrap">
+          <span class="kpi-label" data-i18n="topbar.kpiInterventions">Alerts</span>
+          <span class="kpi-value mono tabular-nums" id="kpi-interventions">0</span>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button type="button" class="btn btn-secondary" id="btn-refresh-all" title="Refresh GPU and tmux telemetry across all servers" data-i18n-title="topbar.refreshAllTitle">
+          <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.65"/>
+            <path d="M13.5 2.5v2.75h-2.75"/>
+          </svg>
+          <span data-i18n="topbar.refreshAll">Refresh</span>
+        </button>
+
+        <button type="button" class="btn btn-primary" id="btn-send-all" title="Run parallel read-only Shadow Fork analysis on all pinned panes without interrupting active chats" data-i18n-title="topbar.queryAllTitle">
+          <svg class="icon btn-send-all-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M14 2L7.2 8.8"/>
+            <path d="M14 2L9.6 14 7.2 8.8 2 6.4 14 2Z"/>
+          </svg>
+          <span class="btn-busy-spinner" aria-hidden="true"></span>
+          <span class="btn-send-all-label tabular-nums" data-i18n="topbar.queryAll">Query All</span>
+        </button>
+
+        <span class="toolbar-sep" aria-hidden="true"></span>
+
+        <button type="button" class="btn btn-ghost" id="btn-manage-servers" title="Add/remove SSH hosts and discover/pin tmux panes" data-i18n-title="topbar.manageServersTitle">
+          <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="2.5" width="12" height="4.5" rx="1"/>
+            <rect x="2" y="9" width="12" height="4.5" rx="1"/>
+            <circle cx="4.5" cy="4.75" r="0.6" fill="currentColor" stroke="none"/>
+            <circle cx="4.5" cy="11.25" r="0.6" fill="currentColor" stroke="none"/>
+          </svg>
+          <span data-i18n="topbar.manageServers">Hosts &amp; Panes</span>
+        </button>
+
+        <button type="button" class="btn btn-ghost" id="btn-open-settings" title="Edit universal query prompt template, poll interval, and alert lead time" data-i18n-title="topbar.settingsTitle">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/>
+            <circle cx="12" cy="12" r="3"/>
+          </svg>
+          <span data-i18n="topbar.settings">Settings</span>
+        </button>
+
+        <button type="button" class="btn btn-ghost topbar-lang-btn" id="lang-toggle" title="Switch to Simplified Chinese (中文)" aria-label="Switch to Simplified Chinese (中文)">中文</button>
+
+        <button type="button" class="btn btn-ghost topbar-icon-toggle" id="theme-toggle" title="Switch to dark mode" aria-label="Switch to dark mode">
+          <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M13.2 10.2A5.5 5.5 0 0 1 5.8 2.8a5.5 5.5 0 1 0 7.4 7.4Z"/>
+          </svg>
+        </button>
+
+        <button type="button" class="btn btn-icon" id="btn-notify-toggle" aria-pressed="false" title="Desktop notifications (click to toggle)" data-i18n-title="topbar.notifyTitleDefault">
+          <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12.25 10.5H3.75c.75-.75 1-1.75 1-3.5a3.25 3.25 0 0 1 6.5 0c0 1.75.25 2.75 1 3.5Z"/>
+            <path d="M6.75 12.25a1.35 1.35 0 0 0 2.5 0"/>
+          </svg>
+          <span class="notify-dot" id="notify-dot" hidden></span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Three-Column Collapsible Workbench -->
+    <div class="console-workspace" id="console-workspace">
+      <!-- Left Collapsible Message Queue Sidebar -->
+      <aside class="priority-sidebar" id="urgent-sidebar" aria-label="Alert Queue" data-i18n-aria-label="queue.title">
+        <div class="sidebar-header">
+          <div class="sidebar-header-left">
+            <span class="status-dot dot-muted"></span>
+            <span class="band-title" data-i18n="queue.title">Alert Queue</span>
+          </div>
+        </div>
+        <div class="sidebar-empty" data-i18n="queue.loading">Loading alert queue…</div>
+      </aside>
+
+      <!-- Center Main Workspace: Global Gantt + Per-Server GPUs & Tasks -->
+      <main class="console-main">
+        <!-- Global Multi-Server Multi-Stage Gantt Timeline -->
+        <section class="band gantt-band" id="gantt-section" aria-label="Global Multi-Server Training Timeline" data-i18n-aria-label="gantt.sectionAria">
+          <div class="band-header">
+            <div class="band-title-group">
+              <h2 class="band-title" data-i18n="gantt.title">Global Multi-Server Training Timeline</h2>
+              <div class="gantt-legend" aria-label="Legend" data-i18n-aria-label="gantt.legendAria">
+                <span class="legend-item"><i class="swatch swatch-done"></i><span data-i18n="gantt.legendDone">Done</span></span>
+                <span class="legend-item"><i class="swatch swatch-running"></i><span data-i18n="gantt.legendRunning">Running</span></span>
+                <span class="legend-item"><i class="swatch swatch-pending"></i><span data-i18n="gantt.legendPending">Pending</span></span>
+                <span class="legend-item"><i class="swatch swatch-blocked"></i><span data-i18n="gantt.legendBlocked">Blocked / Failed</span></span>
+                <span class="legend-item"><i class="swatch-diamond"></i><span data-i18n="gantt.legendIntervention">Human Gate</span></span>
+              </div>
+            </div>
+            <div class="gantt-controls">
+              <button type="button" class="btn btn-accent-tint btn-sm" id="btn-gantt-group-by-server" title="Reset row order grouped by host and CUDA index" data-i18n-title="gantt.groupByServerTitle" data-i18n="gantt.groupByServer" hidden>
+                Group by Host
+              </button>
+              <div class="segmented" id="gantt-zoom-group" role="group" aria-label="Time zoom" data-i18n-aria-label="gantt.zoomAria">
+                <button type="button" class="seg-btn" data-zoom="12">12h</button>
+                <button type="button" class="seg-btn is-active" data-zoom="24">24h</button>
+                <button type="button" class="seg-btn" data-zoom="48">48h</button>
+                <button type="button" class="seg-btn" data-zoom="168">7d</button>
+              </div>
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-gantt-now" title="Scroll timeline to current time" data-i18n-title="gantt.backToNowTitle" data-i18n="gantt.backToNow">
+                Now
+              </button>
+            </div>
+          </div>
+          <div id="gantt-mount" class="gantt-mount"></div>
+        </section>
+
+        <!-- Per-Server Real-Time GPU & Training Tasks -->
+        <section class="servers-section" id="servers-section" aria-label="Per-server GPU telemetry and training tasks" data-i18n-aria-label="servers.sectionAria"></section>
+      </main>
+
+      <!-- Right Collapsible Server Directory / TOC Sidebar -->
+      <aside class="toc-sidebar" id="server-toc" aria-label="Server outline" data-i18n-aria-label="toc.aria">
+        <div class="toc-header">
+          <span class="toc-title" data-i18n="toc.title">Outline</span>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- Fixed Unclipped Overlays / Portals -->
+  <div id="floating-tooltip" class="floating-tooltip gantt-tooltip" role="tooltip" hidden></div>
+  <div id="gpu-popover" class="gpu-popover" hidden></div>
+  <div id="gpu-overview-popover" class="gpu-overview-popover" role="region" aria-label="All-host GPU overview" data-i18n-aria-label="gov.aria" hidden></div>
+  <div id="ui-select-menu" class="ui-select-menu" role="listbox" aria-label="Auto-Refresh Interval" data-i18n-aria-label="autoQuery.header" aria-hidden="true"></div>
+
+  <div id="drawer-backdrop" class="overlay-backdrop drawer-backdrop" aria-hidden="true"></div>
+  <aside id="detail-drawer" class="detail-drawer" aria-label="Training task details" data-i18n-aria-label="drawer.aria" aria-hidden="true"></aside>
+  <aside id="assistant-drawer" class="assistant-drawer" aria-label="Web Manager AI Terminal" data-i18n-aria-label="assistant.title" aria-hidden="true"></aside>
+
+  <!-- Intercom-style Floating Circular AI Terminal FAB -->
+  <button type="button"
+          id="ai-fab-btn"
+          class="ai-fab-btn"
+          data-action="open-assistant-drawer"
+          aria-label="Web Manager AI Terminal"
+          data-i18n-aria-label="assistant.title"
+          aria-expanded="false"
+          aria-controls="assistant-drawer"
+          title="Web Manager AI Terminal"
+          data-i18n-title="assistant.title">
+    <span class="ai-fab-icon ai-fab-icon-sparkle" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3l2.2 6.1L20.3 11.3l-6.1 2.2L12 19.6l-2.2-6.1-6.1-2.2 6.1-2.2L12 3Z"/>
+        <path d="M19 3.5v3M17.5 5h3" stroke-width="1.6"/>
+      </svg>
+    </span>
+    <span class="ai-fab-icon ai-fab-icon-close" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M6 6l12 12M18 6L6 18"/>
+      </svg>
+    </span>
+    <span class="ai-fab-dot" id="ai-fab-dot" hidden aria-hidden="true"></span>
+  </button>
+
+  <div id="modal-backdrop" class="overlay-backdrop" hidden></div>
+  <div id="servers-modal" class="modal modal-lg" role="dialog" aria-modal="true" aria-labelledby="servers-modal-title" hidden></div>
+  <div id="settings-modal" class="modal modal-md" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title" hidden></div>
+
+  <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+  <script type="module" src="/js/main.js"></script>
+</body>
+</html>

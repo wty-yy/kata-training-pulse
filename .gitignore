@@ -1,0 +1,34 @@
+# Runtime data, SSH control sockets, logs, and PIDs
+data/
+*.pid
+*.log
+npm-debug.log*
+
+# Dependencies
+node_modules/
+
+# Environment & local secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Temporary & test artifacts
+tmp/
+*.tmp
+coverage/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.vscode/
+.idea/

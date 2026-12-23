@@ -1,0 +1,32 @@
+{
+  "pollIntervalSec": 15,
+  "alertLeadMinutes": 60,
+  "servers": [
+    {
+      "host": "gpu-node-a",
+      "label": "GPU Cluster A (8x RTX 4090)",
+      "enabled": true
+    },
+    {
+      "host": "gpu-node-b",
+      "label": "GPU Cluster B (4x A100)",
+      "enabled": true
+    }
+  ],
+  "pinnedPanes": [
+    {
+      "paneKey": "gpu-node-a::rl-train:1.1",
+      "host": "gpu-node-a",
+      "target": "rl-train:1.1",
+      "label": "Policy Distillation PPO",
+      "autoQueryMinutes": 0
+    },
+    {
+      "paneKey": "gpu-node-b::vlm-sft:1.1",
+      "host": "gpu-node-b",
+      "target": "vlm-sft:1.1",
+      "label": "Multimodal SFT Stage 2",
+      "autoQueryMinutes": 60
+    }
+  ]
+}
