@@ -1,6 +1,6 @@
 <div align="center">
   <h1>Kata Training Pulse</h1>
-  <p><strong>零依赖 Node.js 多服务器 GPU 训练监控、Shadow Fork 只读 AI 进度分析与人工介入调度控制台</strong></p>
+  <p><strong>多服务器 GPU 训练监控控制台，支持 Shadow Fork 只读 AI 进度分析与人工介入调度</strong></p>
   <p><a href="README.md">🌎 English</a>&nbsp;&nbsp;·&nbsp;&nbsp;<strong>🇨🇳 中文</strong></p>
   <p>
     <a href="https://github.com/wty-yy/kata-portal"><img src="https://img.shields.io/badge/Kata_AI_Tool_Stack-kata--portal-2563EB?style=flat-square&logo=stackblitz&logoColor=white" alt="Kata AI Tool Stack"></a>

@@ -1,6 +1,6 @@
 <div align="center">
   <h1>Kata Training Pulse</h1>
-  <p><strong>Zero-dependency Node.js web console for multi-server GPU training telemetry, Shadow Fork AI progress analysis, and human intervention tracking</strong></p>
+  <p><strong>Multi-server GPU training telemetry console with Shadow Fork read-only AI progress analysis and human intervention tracking</strong></p>
   <p><strong>🌎 English</strong>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="README.zh-CN.md">🇨🇳 中文</a></p>
   <p>
     <a href="https://github.com/wty-yy/kata-portal"><img src="https://img.shields.io/badge/Kata_AI_Tool_Stack-kata--portal-2563EB?style=flat-square&logo=stackblitz&logoColor=white" alt="Kata AI Tool Stack"></a>
