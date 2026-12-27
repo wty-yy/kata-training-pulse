@@ -40,6 +40,17 @@ import {
   applyDomI18n,
   localizeBackendMessage,
 } from './i18n.js';
+import {
+  applyModifiersToData,
+  clampTerminalFontSize,
+  clearTerminalModifiers,
+  formatActiveModifiersLabel,
+  formatFontSizeLabel,
+  getDefaultTerminalFontSize,
+  hasActiveModifiers,
+  isLikelyImageFile,
+  parseTerminalFontSizeInput,
+} from './terminal_helpers.js';
 
 const NOTIFY_STORAGE_KEY = 'trainpulse_notify_enabled';
 const THEME_STORAGE_KEY = 'training_pulse_theme';
@@ -47,6 +58,9 @@ const SIDEBAR_STORAGE_KEY = 'training_pulse_sidebar_collapsed';
 const TOC_STORAGE_KEY = 'training_pulse_toc_collapsed';
 const GANTT_CUSTOM_ORDER_KEY = 'training_pulse_gantt_custom_order';
 const TERM_SIZE_STORAGE_KEY = 'training_pulse_term_size';
+const TERM_THEME_STORAGE_KEY = 'training_pulse_term_theme_v1';
+const DESKTOP_TERM_FONT_STORAGE_KEY = 'training_pulse_term_font_desktop_v1';
+const MOBILE_TERM_FONT_STORAGE_KEY = 'training_pulse_term_font_mobile_v1';
 const COMPACT_STATE_CACHE_KEY = 'training_pulse_compact_state_v1';
 const HIDDEN_SSE_PAUSE_DELAY_MS = 15000;
 
@@ -69,7 +83,7 @@ function isCoarsePointerDevice() {
   return Boolean(window.matchMedia?.('(pointer: coarse)')?.matches) || isMobileViewport();
 }
 
-const mobileVpTracker = { orient: 'port', maxH: 0 };
+const mobileVpTracker = { width: 0, maxH: 0 };
 
 function readVisualViewportMetrics() {
   if (typeof window === 'undefined') {
@@ -77,23 +91,50 @@ function readVisualViewportMetrics() {
   }
   const vv = window.visualViewport;
   const width = Math.round(vv?.width || window.innerWidth || 0);
-  const height = Math.round(vv?.height || window.innerHeight || 0);
-  const offsetTop = Math.round(vv?.offsetTop || 0);
-  const orient = window.innerWidth > window.innerHeight ? 'land' : 'port';
-  if (mobileVpTracker.orient !== orient) {
-    mobileVpTracker.orient = orient;
+  const height = Math.max(180, Math.round(vv?.height || window.innerHeight || 0));
+  const offsetTop = Math.max(0, Math.round(vv?.offsetTop || 0));
+  // Only reset baseline max height when viewport width genuinely changes (rotation/resize),
+  // NEVER when a tall soft keyboard shrinks portrait height below width.
+  if (mobileVpTracker.width === 0 || Math.abs(mobileVpTracker.width - width) > 40) {
+    mobileVpTracker.width = width;
     mobileVpTracker.maxH = Math.max(height, window.innerHeight || 0);
-  } else {
-    const candidate = Math.max(height, window.innerHeight || 0);
-    if (candidate > mobileVpTracker.maxH) {
-      mobileVpTracker.maxH = candidate;
-    }
+  } else if (height > mobileVpTracker.maxH) {
+    mobileVpTracker.maxH = height;
   }
+  const refMax = Math.max(mobileVpTracker.maxH, window.innerHeight || 0);
   const kbOpen =
     isMobileViewport() &&
     height > 0 &&
-    mobileVpTracker.maxH - height > 110;
+    refMax - height > 110;
   return { width, height, offsetTop, kbOpen };
+}
+
+function readInitialTerminalTheme() {
+  try {
+    const raw = localStorage.getItem(TERM_THEME_STORAGE_KEY);
+    if (raw === 'light' || raw === 'dark') return raw;
+  } catch {
+    /* ignore */
+  }
+  return 'dark';
+}
+
+function readInitialTerminalFontSize() {
+  const mobile = isCoarsePointerDevice();
+  const fallback = getDefaultTerminalFontSize(mobile);
+  try {
+    const key = mobile ? MOBILE_TERM_FONT_STORAGE_KEY : DESKTOP_TERM_FONT_STORAGE_KEY;
+    const raw = localStorage.getItem(key);
+    if (raw !== null) {
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed)) {
+        return clampTerminalFontSize(parsed, fallback);
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  return fallback;
 }
 
 function readInitialTerminalSize() {
@@ -240,6 +281,22 @@ const ui = {
   terminalShellMounted: false,
   terminalWidth: initialTermSize.width,
   terminalHeight: initialTermSize.height,
+  terminalFullscreen: false,
+  terminalTheme: readInitialTerminalTheme(),
+  terminalFontSize: readInitialTerminalFontSize(),
+  terminalEditingFont: false,
+  terminalFontDraft: '',
+  terminalSkipFontBlurCommit: false,
+  terminalMobileMenuOpen: false,
+  terminalSelectMode: false,
+  terminalSelectionCount: 0,
+  terminalSelectionHandles: null,
+  terminalIsAtBottom: true,
+  terminalHasUnseenOutput: false,
+  terminalModifiers: clearTerminalModifiers(),
+  terminalMoreKeysOpen: false,
+  terminalUploadingImage: false,
+  terminalComposerDrafts: new Map(),
   terminalWsStatus: 'idle',
   terminalWsDetail: '',
   terminalConversationId: null,
@@ -370,13 +427,14 @@ const siteTerminal = {
           if (status === 'connected' && ui.terminalBusyAction) {
             ui.terminalBusyAction = '';
           }
-          refreshAssistantTerminalUi();
+          refreshAssistantTerminalUi({ preserveInputFocus: true });
           if (prevConnected !== (status === 'connected')) {
             syncAiFabUi();
           }
         },
         onMeta(meta) {
           let changed = false;
+          const prevSessionKey = getTerminalComposerSessionKey();
           if (meta.conversationId && meta.conversationId !== ui.terminalConversationId) {
             ui.terminalConversationId = meta.conversationId;
             changed = true;
@@ -386,13 +444,54 @@ const siteTerminal = {
             changed = true;
           }
           if (changed) {
-            refreshAssistantTerminalUi();
+            const nextSessionKey = getTerminalComposerSessionKey();
+            if (prevSessionKey !== nextSessionKey) {
+              restoreTerminalComposerDraftForSession(nextSessionKey);
+            }
+            refreshAssistantTerminalUi({ preserveInputFocus: true });
           }
         },
         onResize(cols, rows) {
           ui.terminalDims = { cols, rows };
-          const dimsEl = dom.assistantDrawer?.querySelector('#site-terminal-dims');
-          if (dimsEl) dimsEl.textContent = `${cols}×${rows}`;
+          syncAssistantTerminalDimsDom(cols, rows);
+        },
+        onFontSizeChange(size) {
+          if (ui.terminalFontSize !== size) {
+            ui.terminalFontSize = size;
+            if (!ui.terminalEditingFont) {
+              refreshAssistantTerminalUi({ preserveInputFocus: true });
+            }
+          }
+        },
+        onThemeChange(mode) {
+          ui.terminalTheme = mode;
+          syncAssistantDrawerThemeClass();
+          refreshAssistantTerminalUi({ preserveInputFocus: true });
+        },
+        onSelectModeChange(active) {
+          ui.terminalSelectMode = Boolean(active);
+          syncAssistantKeybarDom();
+          syncAssistantSelectionHudDom();
+          syncAssistantScrollBottomDom();
+        },
+        onSelectionHudChange({ active, selectedCount, handles }) {
+          ui.terminalSelectMode = Boolean(active);
+          ui.terminalSelectionCount = Number(selectedCount) || 0;
+          ui.terminalSelectionHandles = handles || null;
+          syncAssistantSelectionHudDom();
+        },
+        onScrollStateChange({ isAtBottom, hasUnseenOutput }) {
+          ui.terminalIsAtBottom = Boolean(isAtBottom);
+          ui.terminalHasUnseenOutput = Boolean(hasUnseenOutput);
+          syncAssistantScrollBottomDom();
+        },
+        onModifiersChange(mods) {
+          ui.terminalModifiers = mods ? { ...mods } : clearTerminalModifiers();
+          syncAssistantKeybarDom();
+        },
+        onUploadStateChange(uploading) {
+          ui.terminalUploadingImage = Boolean(uploading);
+          syncAssistantKeybarDom();
         },
         onError(message) {
           if (message) showToast(t('toast.terminalHint', { msg: localizeBackendMessage(message) }), 'warn');
@@ -432,6 +531,85 @@ const siteTerminal = {
   },
   sendText(str) {
     return siteTerminalInstance ? siteTerminalInstance.sendText(str) : false;
+  },
+  setFontSize(nextSize, opts) {
+    if (siteTerminalInstance) {
+      return siteTerminalInstance.setFontSize(nextSize, opts);
+    }
+    const fallback = getDefaultTerminalFontSize(isCoarsePointerDevice());
+    const resolved =
+      typeof nextSize === 'function'
+        ? clampTerminalFontSize(nextSize(ui.terminalFontSize), fallback)
+        : clampTerminalFontSize(nextSize, fallback);
+    ui.terminalFontSize = resolved;
+    try {
+      localStorage.setItem(
+        isCoarsePointerDevice() ? MOBILE_TERM_FONT_STORAGE_KEY : DESKTOP_TERM_FONT_STORAGE_KEY,
+        String(resolved),
+      );
+    } catch {
+      /* ignore */
+    }
+    return resolved;
+  },
+  toggleThemeMode() {
+    if (siteTerminalInstance) {
+      return siteTerminalInstance.toggleThemeMode();
+    }
+    const next = ui.terminalTheme === 'dark' ? 'light' : 'dark';
+    ui.terminalTheme = next;
+    try {
+      localStorage.setItem(TERM_THEME_STORAGE_KEY, next);
+    } catch {
+      /* ignore */
+    }
+    syncAssistantDrawerThemeClass();
+    return next;
+  },
+  toggleModifier(mod) {
+    if (siteTerminalInstance) return siteTerminalInstance.toggleModifier(mod);
+    return ui.terminalModifiers;
+  },
+  clearModifiers() {
+    if (siteTerminalInstance) return siteTerminalInstance.clearModifiers();
+    ui.terminalModifiers = clearTerminalModifiers();
+    return ui.terminalModifiers;
+  },
+  sendSpecialKey(key) {
+    return siteTerminalInstance ? siteTerminalInstance.sendSpecialKey(key) : false;
+  },
+  sendRawSequence(seq) {
+    return siteTerminalInstance ? siteTerminalInstance.sendRawSequence(seq) : false;
+  },
+  sendComposerText(text, submit = true) {
+    return siteTerminalInstance ? siteTerminalInstance.sendComposerText(text, submit) : false;
+  },
+  toggleSelectMode() {
+    return siteTerminalInstance ? siteTerminalInstance.toggleSelectMode() : false;
+  },
+  exitSelectMode(opts) {
+    siteTerminalInstance?.exitSelectMode(opts);
+  },
+  isSelectMode() {
+    return Boolean(siteTerminalInstance?.isSelectMode());
+  },
+  copyInPlaceSelection() {
+    return siteTerminalInstance ? siteTerminalInstance.copyInPlaceSelection() : Promise.resolve(false);
+  },
+  selectCurrentLineInPlace() {
+    return siteTerminalInstance ? siteTerminalInstance.selectCurrentLineInPlace() : false;
+  },
+  dragSelectionHandle(which, clientX, clientY) {
+    siteTerminalInstance?.dragSelectionHandle(which, clientX, clientY);
+  },
+  endSelectionHandleDrag() {
+    siteTerminalInstance?.endSelectionHandleDrag();
+  },
+  scrollToBottom() {
+    siteTerminalInstance?.scrollToBottom();
+  },
+  uploadImages(files) {
+    return siteTerminalInstance ? siteTerminalInstance.uploadImages(files) : Promise.resolve({ uploaded: 0, failed: 0 });
   },
   isConnected() {
     return Boolean(siteTerminalInstance?.isConnected());
@@ -1611,6 +1789,269 @@ function isTerminalLargeNow() {
   return ui.terminalWidth >= 780 || ui.terminalHeight >= 620;
 }
 
+function getTerminalComposerSessionKey() {
+  return ui.terminalConversationId || ui.terminalSessionName || 'default';
+}
+
+function syncAssistantDrawerThemeClass() {
+  if (!dom.assistantDrawer) return;
+  const isLight = ui.terminalTheme === 'light';
+  dom.assistantDrawer.classList.toggle('tp-term-dark', !isLight);
+  dom.assistantDrawer.classList.toggle('tp-term-light', isLight);
+}
+
+function syncAssistantTerminalDimsDom(cols, rows) {
+  if (!dom.assistantDrawer) return;
+  const dimsText = `${cols}×${rows}`;
+  for (const el of dom.assistantDrawer.querySelectorAll('[data-term-dims="true"]')) {
+    el.textContent = dimsText;
+  }
+  const mobileDimsText = `${t('assistant.colsShort', { cols })} · ${dimsText}`;
+  for (const el of dom.assistantDrawer.querySelectorAll('[data-term-dims-mobile="true"]')) {
+    el.textContent = mobileDimsText;
+  }
+}
+
+function syncComposerTextareaHeight() {
+  const ta = dom.assistantDrawer?.querySelector('#site-term-composer-input');
+  if (!ta) return;
+  const minH = 32;
+  const maxH = 108;
+  if (!ta.value) {
+    ta.style.height = `${minH}px`;
+    ta.style.overflowY = 'hidden';
+    return;
+  }
+  ta.style.overflowY = 'hidden';
+  ta.style.height = `${minH}px`;
+  const scrollH = ta.scrollHeight;
+  const nextH = Math.max(minH, Math.min(scrollH, maxH));
+  ta.style.height = `${nextH}px`;
+  ta.style.overflowY = scrollH > maxH ? 'auto' : 'hidden';
+}
+
+function getCurrentComposerDraft() {
+  const ta = dom.assistantDrawer?.querySelector('#site-term-composer-input');
+  if (ta) return ta.value;
+  return ui.terminalComposerDrafts.get(getTerminalComposerSessionKey()) || '';
+}
+
+function setCurrentComposerDraft(nextVal) {
+  const key = getTerminalComposerSessionKey();
+  const str = String(nextVal ?? '');
+  if (str) {
+    if (ui.terminalComposerDrafts.size > 32) {
+      const firstKey = ui.terminalComposerDrafts.keys().next().value;
+      if (firstKey !== undefined) ui.terminalComposerDrafts.delete(firstKey);
+    }
+    ui.terminalComposerDrafts.set(key, str);
+  } else {
+    ui.terminalComposerDrafts.delete(key);
+  }
+  const ta = dom.assistantDrawer?.querySelector('#site-term-composer-input');
+  if (ta && ta.value !== str) {
+    ta.value = str;
+  }
+  syncComposerTextareaHeight();
+  syncAssistantKeybarDom();
+}
+
+function restoreTerminalComposerDraftForSession(sessionKey) {
+  const ta = dom.assistantDrawer?.querySelector('#site-term-composer-input');
+  if (!ta) return;
+  const saved = ui.terminalComposerDrafts.get(sessionKey) || '';
+  if (ta.value !== saved) {
+    ta.value = saved;
+    syncComposerTextareaHeight();
+    syncAssistantKeybarDom();
+  }
+}
+
+function syncAssistantKeybarDom() {
+  const keybar = dom.assistantDrawer?.querySelector('[data-mobile-keybar="true"]');
+  if (!keybar) return;
+
+  const mods = ui.terminalModifiers || clearTerminalModifiers();
+  const anyModArmed = hasActiveModifiers(mods);
+  const armedLabel = anyModArmed ? formatActiveModifiersLabel(mods) : '';
+  const trayOpen = ui.terminalMoreKeysOpen || anyModArmed;
+  const draft = getCurrentComposerDraft();
+  const hasDraft = draft.length > 0;
+
+  keybar.setAttribute('aria-label', t('keybar.toolbarAria'));
+
+  const keyAriaMap = [
+    ['[data-keybar-key="esc"]', 'keybar.sendEsc'],
+    ['[data-keybar-key="ctrl_c"]', 'keybar.sendCtrlC'],
+    ['[data-keybar-key="tab"]', 'keybar.sendTab'],
+    ['[data-keybar-key="alt_m"]', 'keybar.sendAltM'],
+    ['[data-keybar-arrow="up"]', 'keybar.arrowUp'],
+    ['[data-keybar-arrow="down"]', 'keybar.arrowDown'],
+    ['[data-keybar-arrow="left"]', 'keybar.arrowLeft'],
+    ['[data-keybar-arrow="right"]', 'keybar.arrowRight'],
+  ];
+  for (const [sel, i18nKey] of keyAriaMap) {
+    const el = keybar.querySelector(sel);
+    if (el) el.setAttribute('aria-label', t(i18nKey));
+  }
+
+  const tray = keybar.querySelector('[data-keybar-tray="true"]');
+  if (tray) {
+    const wasHidden = tray.hidden;
+    tray.hidden = !trayOpen;
+    tray.classList.toggle('is-open', trayOpen);
+    if (wasHidden !== tray.hidden && ui.assistantOpen) {
+      requestAnimationFrame(() => siteTerminal.fit());
+    }
+  }
+
+  for (const mod of ['ctrl', 'alt', 'shift']) {
+    const btn = keybar.querySelector(`[data-keybar-mod="${mod}"]`);
+    if (!btn) continue;
+    const active = Boolean(mods[mod]);
+    btn.classList.toggle('is-mod-active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    const modNameKey = mod === 'ctrl' ? 'keybar.modCtrl' : mod === 'alt' ? 'keybar.modAlt' : 'keybar.modShift';
+    btn.setAttribute(
+      'aria-label',
+      active ? t('keybar.disableMod', { mod: t(modNameKey) }) : t('keybar.enableMod', { mod: t(modNameKey) }),
+    );
+    const dot = btn.querySelector('.term-keycap-dot');
+    if (dot) dot.hidden = !active;
+  }
+
+  const armedRow = keybar.querySelector('[data-keybar-armed-row="true"]');
+  if (armedRow) armedRow.hidden = !anyModArmed;
+  const armedBadge = keybar.querySelector('[data-keybar-clear-mods="true"]');
+  if (armedBadge) {
+    armedBadge.title = t('keybar.clearModTitle');
+    armedBadge.setAttribute('aria-label', t('keybar.clearModAria', { label: armedLabel }));
+  }
+  const armedText = keybar.querySelector('[data-keybar-armed-text="true"]');
+  if (armedText) {
+    armedText.innerHTML = `${escapeHtml(armedLabel)}+... <span class="term-keybar-armed-wait">${escapeHtml(t('keybar.waitingInput'))}</span>`;
+  }
+
+  const insertBtn = keybar.querySelector('[data-keybar-insert-only="true"]');
+  if (insertBtn) {
+    insertBtn.disabled = !hasDraft;
+    insertBtn.textContent = t('keybar.composerInsertOnly');
+    insertBtn.title = t('keybar.composerInsertOnlyTitle');
+  }
+
+  const selectBtn = keybar.querySelector('[data-keybar-select="true"]');
+  if (selectBtn) {
+    selectBtn.classList.toggle('is-select-active', ui.terminalSelectMode);
+    selectBtn.setAttribute('aria-pressed', ui.terminalSelectMode ? 'true' : 'false');
+    selectBtn.setAttribute(
+      'aria-label',
+      ui.terminalSelectMode ? t('keybar.exitSelect') : t('keybar.enterSelect'),
+    );
+    const lbl = selectBtn.querySelector('[data-keybar-select-label="true"]');
+    if (lbl) lbl.textContent = t('keybar.select');
+  }
+
+  const moreBtn = keybar.querySelector('[data-keybar-more="true"]');
+  if (moreBtn) {
+    moreBtn.classList.toggle('is-mod-active', trayOpen);
+    moreBtn.setAttribute('aria-expanded', trayOpen ? 'true' : 'false');
+    const lbl = ui.terminalMoreKeysOpen ? t('keybar.hideMoreKeys') : t('keybar.moreKeys');
+    moreBtn.title = lbl;
+    moreBtn.setAttribute('aria-label', lbl);
+    const dot = moreBtn.querySelector('[data-keybar-more-dot="true"]');
+    if (dot) dot.hidden = !(anyModArmed && !ui.terminalMoreKeysOpen);
+  }
+
+  const uploadBtn = keybar.querySelector('[data-keybar-upload-image="true"]');
+  if (uploadBtn) {
+    uploadBtn.disabled = ui.terminalUploadingImage;
+    uploadBtn.classList.toggle('is-uploading', ui.terminalUploadingImage);
+    uploadBtn.title = t('keybar.uploadImageTitle');
+    uploadBtn.setAttribute(
+      'aria-label',
+      ui.terminalUploadingImage ? t('keybar.uploadingImageAria') : t('keybar.uploadImageAria'),
+    );
+    const icon = uploadBtn.querySelector('[data-upload-icon="true"]');
+    const spin = uploadBtn.querySelector('[data-upload-spinner="true"]');
+    if (icon) icon.hidden = ui.terminalUploadingImage;
+    if (spin) spin.hidden = !ui.terminalUploadingImage;
+  }
+
+  const ta = keybar.querySelector('#site-term-composer-input');
+  if (ta) {
+    ta.placeholder = anyModArmed
+      ? t('keybar.composerArmedPlaceholder', { label: armedLabel })
+      : t('keybar.composerPlaceholder');
+  }
+
+  const sendBtn = keybar.querySelector('[data-keybar-composer-send="true"]');
+  if (sendBtn) {
+    sendBtn.classList.toggle('has-draft', hasDraft);
+    const aria = hasDraft ? t('keybar.composerSendAria') : t('keybar.composerEnterAria');
+    sendBtn.title = aria;
+    sendBtn.setAttribute('aria-label', aria);
+    const arrow = sendBtn.querySelector('[data-send-arrow="true"]');
+    const ret = sendBtn.querySelector('[data-send-enter="true"]');
+    if (arrow) arrow.hidden = !hasDraft;
+    if (ret) ret.hidden = hasDraft;
+  }
+}
+
+function syncAssistantSelectionHudDom() {
+  const hud = dom.assistantDrawer?.querySelector('#site-terminal-select-hud');
+  if (!hud) return;
+  hud.hidden = !ui.terminalSelectMode;
+  if (!ui.terminalSelectMode) return;
+
+  const count = ui.terminalSelectionCount;
+  const countEl = hud.querySelector('[data-select-count-label="true"]');
+  if (countEl) {
+    countEl.textContent =
+      count > 0 ? t('selectHud.selectedCount', { count }) : t('selectHud.dragToSelect');
+  }
+  const copyBtn = hud.querySelector('[data-action="assistant-select-copy"]');
+  if (copyBtn) copyBtn.disabled = count <= 0;
+  const copyLbl = hud.querySelector('[data-select-copy-label="true"]');
+  if (copyLbl) copyLbl.textContent = t('selectHud.copy');
+  const lineLbl = hud.querySelector('[data-select-line-label="true"]');
+  if (lineLbl) lineLbl.textContent = t('selectHud.selectLine');
+  const closeBtn = hud.querySelector('[data-action="assistant-select-close"]');
+  if (closeBtn) {
+    closeBtn.title = t('selectHud.exit');
+    closeBtn.setAttribute('aria-label', t('selectHud.exit'));
+  }
+
+  const handles = ui.terminalSelectionHandles;
+  for (const which of ['start', 'end']) {
+    const el = hud.querySelector(`[data-select-handle="${which}"]`);
+    if (!el) continue;
+    const pt = handles?.[which];
+    if (pt && pt.visible) {
+      const safeX = which === 'start' ? Math.max(14, Math.round(pt.x)) : Math.max(8, Math.round(pt.x));
+      const safeY = Math.round(pt.y);
+      el.hidden = false;
+      el.style.transform = `translate3d(${safeX}px, ${safeY}px, 0)`;
+    } else {
+      el.hidden = true;
+    }
+  }
+}
+
+function syncAssistantScrollBottomDom() {
+  const btn = dom.assistantDrawer?.querySelector('#site-terminal-scroll-bottom');
+  if (!btn) return;
+  const show = !ui.terminalIsAtBottom && !ui.terminalSelectMode;
+  btn.hidden = !show;
+  btn.classList.toggle('has-unseen', ui.terminalHasUnseenOutput);
+  const label = ui.terminalHasUnseenOutput
+    ? t('assistant.newOutputScrollBottom')
+    : t('assistant.scrollBottom');
+  btn.title = label;
+  btn.setAttribute('aria-label', label);
+  const dot = btn.querySelector('#site-terminal-scroll-dot');
+  if (dot) dot.hidden = !ui.terminalHasUnseenOutput;
+}
+
 function getTerminalHeaderProps() {
   return {
     wsStatus: ui.terminalWsStatus,
@@ -1621,6 +2062,18 @@ function getTerminalHeaderProps() {
     localConversations: ui.localConversations,
     resumeInput: ui.assistantResumeInput,
     isWide: isTerminalLargeNow(),
+    isFullscreen: ui.terminalFullscreen,
+    termTheme: ui.terminalTheme,
+    fontSize: ui.terminalFontSize,
+    editingFontSize: ui.terminalEditingFont,
+    fontDraft: ui.terminalFontDraft,
+    dims: ui.terminalDims,
+    showMobileMenu: ui.terminalMobileMenuOpen,
+    modifiers: ui.terminalModifiers,
+    selectMode: ui.terminalSelectMode,
+    moreKeysOpen: ui.terminalMoreKeysOpen,
+    uploadingImage: ui.terminalUploadingImage,
+    hasDraft: getCurrentComposerDraft().length > 0,
     busyAction: ui.terminalBusyAction,
   };
 }
@@ -1643,45 +2096,392 @@ function syncAssistantDrawerViewport({ fitTerminal = true } = {}) {
   const drawer = dom.assistantDrawer;
   if (!drawer) return;
 
-  if (!isMobileViewport()) {
+  const mobile = isMobileViewport();
+  drawer.classList.toggle('is-fullscreen', ui.terminalFullscreen);
+  document.body.classList.toggle('is-mobile-terminal-open', ui.assistantOpen && mobile);
+  document.body.classList.toggle('is-terminal-fullscreen', ui.assistantOpen && !mobile && ui.terminalFullscreen);
+
+  if (!mobile) {
     drawer.classList.remove('is-mobile-kb-open');
     drawer.style.top = '';
+    drawer.style.left = '';
     drawer.style.bottom = '';
     drawer.style.right = '';
-    const { width, height } = clampTerminalSize(ui.terminalWidth, ui.terminalHeight);
-    drawer.style.width = `${width}px`;
-    drawer.style.height = `${height}px`;
+    if (ui.terminalFullscreen) {
+      drawer.style.width = '';
+      drawer.style.height = '';
+    } else {
+      const { width, height } = clampTerminalSize(ui.terminalWidth, ui.terminalHeight);
+      drawer.style.width = `${width}px`;
+      drawer.style.height = `${height}px`;
+    }
     if (fitTerminal && ui.assistantOpen) {
       siteTerminal.fit();
     }
     return;
   }
 
+  // Mobile (<= 640px): ALWAYS full-bleed edge-to-edge synced cleanly to visualViewport
   const vp = readVisualViewportMetrics();
-  if (vp.kbOpen) {
-    const availW = Math.max(280, vp.width - 16);
-    const availH = Math.max(180, vp.height - 16);
-    const fittedH = Math.max(180, Math.min(Math.max(ui.terminalHeight, 320), availH));
-    const topPx = vp.offsetTop + Math.max(8, vp.height - fittedH - 8);
-    drawer.classList.add('is-mobile-kb-open');
-    drawer.style.width = `${availW}px`;
-    drawer.style.height = `${fittedH}px`;
-    drawer.style.top = `${topPx}px`;
+  drawer.classList.toggle('is-mobile-kb-open', vp.kbOpen);
+  if (ui.assistantOpen && window.visualViewport) {
+    drawer.style.top = `${vp.offsetTop}px`;
+    drawer.style.left = '0px';
+    drawer.style.right = '0px';
     drawer.style.bottom = 'auto';
-    drawer.style.right = '8px';
+    drawer.style.width = '100vw';
+    drawer.style.height = `${vp.height}px`;
   } else {
-    drawer.classList.remove('is-mobile-kb-open');
     drawer.style.top = '';
-    drawer.style.bottom = '';
+    drawer.style.left = '';
     drawer.style.right = '';
-    const { width, height } = clampTerminalSize(ui.terminalWidth, ui.terminalHeight);
-    drawer.style.width = `${width}px`;
-    drawer.style.height = `${height}px`;
+    drawer.style.bottom = '';
+    drawer.style.width = '';
+    drawer.style.height = '';
   }
 
   if (fitTerminal && ui.assistantOpen) {
     siteTerminal.fit();
   }
+}
+
+function bindAssistantTerminalInteractiveControls() {
+  if (!dom.assistantDrawer) return;
+  const keybar = dom.assistantDrawer.querySelector('[data-mobile-keybar="true"]');
+  if (keybar && keybar.dataset.bound !== '1') {
+    keybar.dataset.bound = '1';
+
+    let arrowDelayTimer = null;
+    let arrowRepeatTimer = null;
+    let activeArrowPointerId = null;
+    let lastArrowDownAt = 0;
+
+    const stopArrowRepeat = () => {
+      if (arrowDelayTimer !== null) {
+        clearTimeout(arrowDelayTimer);
+        arrowDelayTimer = null;
+      }
+      if (arrowRepeatTimer !== null) {
+        clearInterval(arrowRepeatTimer);
+        arrowRepeatTimer = null;
+      }
+      activeArrowPointerId = null;
+      for (const b of keybar.querySelectorAll('[data-keybar-arrow].is-pressed')) {
+        b.classList.remove('is-pressed');
+      }
+    };
+
+    window.addEventListener('blur', stopArrowRepeat);
+    document.addEventListener('visibilitychange', stopArrowRepeat);
+
+    const preventFocusSteal = (ev) => {
+      const btn = ev.target?.closest?.('button');
+      if (!btn) return;
+      // File picker button needs native click propagation without preventDefault blocking picker on iOS
+      if (btn.matches('[data-keybar-upload-image="true"]')) {
+        ev.stopPropagation();
+        return;
+      }
+      ev.preventDefault();
+    };
+
+    keybar.addEventListener('pointerdown', (ev) => {
+      const arrowBtn = ev.target?.closest?.('[data-keybar-arrow]');
+      if (arrowBtn) {
+        ev.preventDefault();
+        if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+        const dir = arrowBtn.dataset.keybarArrow;
+        stopArrowRepeat();
+        lastArrowDownAt = performance.now();
+        activeArrowPointerId = ev.pointerId;
+        arrowBtn.classList.add('is-pressed');
+        try {
+          arrowBtn.setPointerCapture(ev.pointerId);
+        } catch {
+          /* ignore */
+        }
+        siteTerminal.sendSpecialKey(dir);
+        arrowDelayTimer = setTimeout(() => {
+          arrowDelayTimer = null;
+          arrowRepeatTimer = setInterval(() => {
+            siteTerminal.sendSpecialKey(dir);
+          }, 65);
+        }, 350);
+        return;
+      }
+      preventFocusSteal(ev);
+    });
+
+    const endArrowPointer = (ev) => {
+      if (activeArrowPointerId !== null && ev.pointerId !== activeArrowPointerId) return;
+      const arrowBtn = ev.target?.closest?.('[data-keybar-arrow]');
+      try {
+        if (arrowBtn?.hasPointerCapture?.(ev.pointerId)) {
+          arrowBtn.releasePointerCapture(ev.pointerId);
+        }
+      } catch {
+        /* ignore */
+      }
+      stopArrowRepeat();
+    };
+    keybar.addEventListener('pointerup', endArrowPointer);
+    keybar.addEventListener('pointercancel', endArrowPointer);
+    keybar.addEventListener('lostpointercapture', endArrowPointer);
+    keybar.addEventListener('mousedown', preventFocusSteal);
+
+    const sendComposerNow = (submit) => {
+      const text = getCurrentComposerDraft();
+      if (!text.length) {
+        if (submit) siteTerminal.sendComposerText('', true);
+        return;
+      }
+      setCurrentComposerDraft('');
+      siteTerminal.sendComposerText(text, submit);
+    };
+
+    keybar.addEventListener('click', (ev) => {
+      const btn = ev.target?.closest?.('button');
+      if (!btn || btn.disabled) return;
+
+      if (btn.dataset.keybarArrow) {
+        if (performance.now() - lastArrowDownAt < 500) return;
+        siteTerminal.sendSpecialKey(btn.dataset.keybarArrow);
+        return;
+      }
+      if (btn.dataset.keybarKey) {
+        siteTerminal.sendSpecialKey(btn.dataset.keybarKey);
+        return;
+      }
+      if (btn.dataset.keybarMod) {
+        siteTerminal.toggleModifier(btn.dataset.keybarMod);
+        return;
+      }
+      if (btn.dataset.keybarClearMods) {
+        siteTerminal.clearModifiers();
+        return;
+      }
+      if (btn.dataset.keybarSelect) {
+        siteTerminal.toggleSelectMode();
+        return;
+      }
+      if (btn.dataset.keybarMore) {
+        ui.terminalMoreKeysOpen = !ui.terminalMoreKeysOpen;
+        syncAssistantKeybarDom();
+        return;
+      }
+      if (btn.dataset.keybarInsertOnly) {
+        sendComposerNow(false);
+        return;
+      }
+      if (btn.dataset.keybarComposerSend) {
+        sendComposerNow(true);
+        return;
+      }
+      if (btn.dataset.keybarUploadImage) {
+        const fileInput = keybar.querySelector('#site-term-image-input');
+        if (fileInput) {
+          fileInput.value = '';
+          fileInput.click();
+        }
+      }
+    });
+
+    const fileInput = keybar.querySelector('#site-term-image-input');
+    if (fileInput) {
+      fileInput.addEventListener('change', () => {
+        const files = Array.from(fileInput.files || []);
+        fileInput.value = '';
+        if (files.length > 0) {
+          void siteTerminal.uploadImages(files);
+        }
+      });
+    }
+
+    const composerTa = keybar.querySelector('#site-term-composer-input');
+    const composerBox = keybar.querySelector('[data-composer-box="true"]');
+    if (composerTa) {
+      let prevDraftLen = composerTa.value.length;
+      composerTa.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+      composerTa.addEventListener('mousedown', (ev) => ev.stopPropagation());
+      composerTa.addEventListener('focus', () => {
+        composerBox?.classList.add('is-focused');
+      });
+      composerTa.addEventListener('blur', () => {
+        composerBox?.classList.remove('is-focused');
+      });
+      composerTa.addEventListener('input', () => {
+        const nextVal = composerTa.value;
+        const mods = ui.terminalModifiers;
+        // When sticky Ctrl/Alt is armed and user types 1 char on empty composer, send chord directly
+        if ((mods.ctrl || mods.alt) && prevDraftLen === 0 && nextVal.length === 1) {
+          const applied = applyModifiersToData(nextVal, mods);
+          if (applied.consumed) {
+            siteTerminal.clearModifiers();
+            siteTerminal.sendRawSequence(applied.data);
+            prevDraftLen = 0;
+            setCurrentComposerDraft('');
+            return;
+          }
+        }
+        prevDraftLen = nextVal.length;
+        setCurrentComposerDraft(nextVal);
+      });
+      composerTa.addEventListener('keydown', (ev) => {
+        if (ev.isComposing || ev.keyCode === 229) return;
+        const isCoarse = Boolean(window.matchMedia?.('(pointer: coarse)')?.matches);
+        if (!isCoarse && ev.key === 'Enter' && !ev.shiftKey) {
+          ev.preventDefault();
+          prevDraftLen = 0;
+          sendComposerNow(true);
+        }
+      });
+      composerTa.addEventListener('paste', (ev) => {
+        const items = Array.from(ev.clipboardData?.items || []);
+        const imgs = [];
+        for (const item of items) {
+          if (item.kind === 'file' && item.type?.startsWith('image/')) {
+            const f = item.getAsFile();
+            if (f && isLikelyImageFile(f)) imgs.push(f);
+          }
+        }
+        if (imgs.length > 0) {
+          ev.preventDefault();
+          void siteTerminal.uploadImages(imgs);
+        }
+      });
+      if (typeof ResizeObserver !== 'undefined') {
+        const taRo = new ResizeObserver(() => syncComposerTextareaHeight());
+        taRo.observe(composerTa);
+      }
+      restoreTerminalComposerDraftForSession(getTerminalComposerSessionKey());
+      syncComposerTextareaHeight();
+    }
+  }
+
+  // Bind In-Place Selection HUD pill & native { passive: false } teardrop drag handles
+  const selectHud = dom.assistantDrawer.querySelector('#site-terminal-select-hud');
+  if (selectHud && selectHud.dataset.bound !== '1') {
+    selectHud.dataset.bound = '1';
+    const pill = selectHud.querySelector('[data-terminal-select-bar="true"]');
+    if (pill) {
+      pill.addEventListener('touchstart', (ev) => ev.stopPropagation(), { passive: true });
+      pill.addEventListener('mousedown', (ev) => ev.preventDefault());
+      pill.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+    }
+
+    for (const which of ['start', 'end']) {
+      const handle = selectHud.querySelector(`[data-select-handle="${which}"]`);
+      if (!handle) continue;
+
+      handle.addEventListener(
+        'touchstart',
+        (ev) => {
+          if (ev.touches.length !== 1) return;
+          if (ev.cancelable) ev.preventDefault();
+          ev.stopPropagation();
+          siteTerminal.dragSelectionHandle(which, ev.touches[0].clientX, ev.touches[0].clientY);
+        },
+        { passive: false },
+      );
+      handle.addEventListener(
+        'touchmove',
+        (ev) => {
+          if (ev.touches.length !== 1) return;
+          if (ev.cancelable) ev.preventDefault();
+          ev.stopPropagation();
+          siteTerminal.dragSelectionHandle(which, ev.touches[0].clientX, ev.touches[0].clientY);
+        },
+        { passive: false },
+      );
+      handle.addEventListener(
+        'touchend',
+        (ev) => {
+          if (ev.cancelable) ev.preventDefault();
+          ev.stopPropagation();
+          siteTerminal.endSelectionHandleDrag();
+        },
+        { passive: false },
+      );
+      handle.addEventListener(
+        'touchcancel',
+        (ev) => {
+          ev.stopPropagation();
+          siteTerminal.endSelectionHandleDrag();
+        },
+        { passive: true },
+      );
+      handle.addEventListener('pointerdown', (ev) => {
+        if (ev.pointerType === 'touch') return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        try {
+          handle.setPointerCapture(ev.pointerId);
+        } catch {
+          /* ignore */
+        }
+        siteTerminal.dragSelectionHandle(which, ev.clientX, ev.clientY);
+      });
+      handle.addEventListener('pointermove', (ev) => {
+        if (ev.pointerType === 'touch' || ev.buttons === 0) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        siteTerminal.dragSelectionHandle(which, ev.clientX, ev.clientY);
+      });
+      handle.addEventListener('pointerup', (ev) => {
+        if (ev.pointerType === 'touch') return;
+        ev.stopPropagation();
+        siteTerminal.endSelectionHandleDrag();
+      });
+    }
+  }
+}
+
+function startEditingTerminalFontSize() {
+  ui.terminalSkipFontBlurCommit = false;
+  ui.terminalEditingFont = true;
+  ui.terminalFontDraft = formatFontSizeLabel(ui.terminalFontSize);
+  refreshAssistantTerminalUi();
+  requestAnimationFrame(() => {
+    const inputs = dom.assistantDrawer?.querySelectorAll('[data-font-size-input="true"]') || [];
+    for (const input of inputs) {
+      if (input.offsetParent !== null) {
+        input.focus();
+        input.select();
+        break;
+      }
+    }
+  });
+}
+
+function commitTerminalFontSizeDraft(rawDraft) {
+  const defaultSize = getDefaultTerminalFontSize(isCoarsePointerDevice());
+  const parsed = parseTerminalFontSizeInput(rawDraft, defaultSize);
+  ui.terminalEditingFont = false;
+  if (parsed.kind === 'size') {
+    ui.terminalFontSize = siteTerminal.setFontSize(parsed.value, { showHud: true });
+  } else if (parsed.kind === 'reset') {
+    ui.terminalFontSize = siteTerminal.setFontSize(defaultSize, { showHud: true });
+  }
+  refreshAssistantTerminalUi();
+}
+
+function cancelTerminalFontSizeEdit() {
+  ui.terminalSkipFontBlurCommit = true;
+  ui.terminalEditingFont = false;
+  refreshAssistantTerminalUi();
+}
+
+function toggleAssistantFullscreen() {
+  ui.terminalFullscreen = !ui.terminalFullscreen;
+  ui.terminalMobileMenuOpen = false;
+  syncAssistantDrawerViewport({ fitTerminal: true });
+  refreshAssistantTerminalUi({ preserveInputFocus: true });
+  setTimeout(() => {
+    if (ui.assistantOpen) {
+      syncAssistantDrawerViewport({ fitTerminal: true });
+      if (!isCoarsePointerDevice()) siteTerminal.focus();
+    }
+  }, 160);
 }
 
 function bindAssistantResizeHandles() {
@@ -1747,11 +2547,13 @@ function bindAssistantResizeHandles() {
 
 function ensureAssistantTerminalShellMounted() {
   if (!dom.assistantDrawer) return;
+  syncAssistantDrawerThemeClass();
   if (ui.terminalShellMounted && dom.assistantDrawer.querySelector('#site-terminal-mount')) {
     return;
   }
   dom.assistantDrawer.innerHTML = renderAssistantTerminalShell(getTerminalHeaderProps(), Date.now());
   bindAssistantResizeHandles();
+  bindAssistantTerminalInteractiveControls();
   const mountEl = dom.assistantDrawer.querySelector('#site-terminal-mount');
   if (mountEl) {
     siteTerminal.mount(mountEl);
@@ -1761,15 +2563,18 @@ function ensureAssistantTerminalShellMounted() {
 
 function refreshAssistantTerminalUi({ preserveInputFocus = false } = {}) {
   if (!dom.assistantDrawer || !ui.terminalShellMounted) return;
+  syncAssistantDrawerThemeClass();
   const headerSlot = dom.assistantDrawer.querySelector('#assistant-header-slot');
   const overlayEl = dom.assistantDrawer.querySelector('#site-terminal-overlay');
-  const dimsEl = dom.assistantDrawer.querySelector('#site-terminal-dims');
-  const activeId = document.activeElement?.id;
+  const activeEl = document.activeElement;
+  const activeId = activeEl?.id;
 
   const resumeEl = dom.assistantDrawer.querySelector('#assistant-resume-uuid');
   if (resumeEl) ui.assistantResumeInput = resumeEl.value;
 
-  const shouldSkipHeader = preserveInputFocus && activeId === 'assistant-resume-uuid';
+  const isEditingHeaderInput =
+    activeId === 'assistant-resume-uuid' || Boolean(activeEl?.matches?.('[data-font-size-input="true"]'));
+  const shouldSkipHeader = preserveInputFocus && isEditingHeaderInput;
   if (headerSlot && !shouldSkipHeader) {
     headerSlot.innerHTML = renderAssistantTerminalHeader(getTerminalHeaderProps(), Date.now());
   }
@@ -1789,9 +2594,12 @@ function refreshAssistantTerminalUi({ preserveInputFocus = false } = {}) {
     }
   }
 
-  if (dimsEl && ui.terminalDims) {
-    dimsEl.textContent = `${ui.terminalDims.cols}×${ui.terminalDims.rows}`;
+  if (ui.terminalDims) {
+    syncAssistantTerminalDimsDom(ui.terminalDims.cols, ui.terminalDims.rows);
   }
+  syncAssistantKeybarDom();
+  syncAssistantSelectionHudDom();
+  syncAssistantScrollBottomDom();
 }
 
 async function fetchTerminalStatus() {
@@ -1886,9 +2694,17 @@ function closeAssistantDrawer() {
   if (resumeEl) ui.assistantResumeInput = resumeEl.value;
   ui.assistantOpen = false;
   ui.assistantShowResume = false;
+  ui.terminalMobileMenuOpen = false;
+  ui.terminalEditingFont = false;
+  ui.terminalFullscreen = false;
+  document.body.classList.remove('is-mobile-terminal-open', 'is-terminal-fullscreen');
   if (dom.assistantDrawer) {
-    dom.assistantDrawer.classList.remove('is-open');
+    dom.assistantDrawer.classList.remove('is-open', 'is-fullscreen', 'is-mobile-kb-open');
     dom.assistantDrawer.setAttribute('aria-hidden', 'true');
+    dom.assistantDrawer.style.top = '';
+    dom.assistantDrawer.style.left = '';
+    dom.assistantDrawer.style.right = '';
+    dom.assistantDrawer.style.bottom = '';
   }
   syncAiFabUi();
 
@@ -1927,11 +2743,12 @@ async function handleTerminalSessionAction(action, conversationId = null) {
     }
     if (res?.sessionName) ui.terminalSessionName = res.sessionName;
     ui.terminalBusyAction = '';
+    restoreTerminalComposerDraftForSession(getTerminalComposerSessionKey());
     refreshAssistantTerminalUi();
     requestAnimationFrame(() => {
       siteTerminal.fit();
       siteTerminal.reconnect({ reset: true });
-      siteTerminal.focus();
+      if (!isCoarsePointerDevice()) siteTerminal.focus();
     });
     setTimeout(() => {
       if (ui.assistantOpen) fetchTerminalStatus();
@@ -2973,6 +3790,16 @@ document.addEventListener('click', async (e) => {
     closeGpuOverviewPopover();
   }
 
+  // Close mobile terminal actions menu when clicking outside
+  if (
+    ui.terminalMobileMenuOpen &&
+    !e.target.closest('#assistant-mobile-menu') &&
+    !e.target.closest('[data-action="assistant-toggle-mobile-menu"]')
+  ) {
+    ui.terminalMobileMenuOpen = false;
+    refreshAssistantTerminalUi({ preserveInputFocus: true });
+  }
+
   // Close GPU popover when clicking outside
   if (
     !dom.gpuPopover.hidden &&
@@ -3030,17 +3857,78 @@ document.addEventListener('click', async (e) => {
       toggleAssistantWideMode();
       break;
     }
+    case 'assistant-toggle-fullscreen': {
+      toggleAssistantFullscreen();
+      break;
+    }
+    case 'assistant-toggle-term-theme': {
+      ui.terminalMobileMenuOpen = false;
+      ui.terminalTheme = siteTerminal.toggleThemeMode();
+      refreshAssistantTerminalUi({ preserveInputFocus: true });
+      break;
+    }
+    case 'assistant-toggle-mobile-menu': {
+      e.stopPropagation();
+      ui.terminalMobileMenuOpen = !ui.terminalMobileMenuOpen;
+      refreshAssistantTerminalUi({ preserveInputFocus: true });
+      break;
+    }
+    case 'assistant-font-dec': {
+      if (ui.terminalEditingFont) {
+        ui.terminalSkipFontBlurCommit = true;
+        ui.terminalEditingFont = false;
+      }
+      ui.terminalFontSize = siteTerminal.setFontSize((prev) => prev - 1, { showHud: true });
+      refreshAssistantTerminalUi();
+      break;
+    }
+    case 'assistant-font-inc': {
+      if (ui.terminalEditingFont) {
+        ui.terminalSkipFontBlurCommit = true;
+        ui.terminalEditingFont = false;
+      }
+      ui.terminalFontSize = siteTerminal.setFontSize((prev) => prev + 1, { showHud: true });
+      refreshAssistantTerminalUi();
+      break;
+    }
+    case 'assistant-font-edit': {
+      e.stopPropagation();
+      startEditingTerminalFontSize();
+      break;
+    }
+    case 'assistant-select-copy': {
+      void siteTerminal.copyInPlaceSelection();
+      break;
+    }
+    case 'assistant-select-line': {
+      siteTerminal.selectCurrentLineInPlace();
+      break;
+    }
+    case 'assistant-select-close': {
+      siteTerminal.exitSelectMode();
+      break;
+    }
+    case 'assistant-scroll-bottom': {
+      siteTerminal.scrollToBottom();
+      break;
+    }
     case 'assistant-term-model': {
+      ui.terminalMobileMenuOpen = false;
+      refreshAssistantTerminalUi({ preserveInputFocus: true });
       siteTerminal.sendText('/model\r');
-      siteTerminal.focus();
-      requestAnimationFrame(() => siteTerminal.focus());
+      if (!isCoarsePointerDevice()) {
+        siteTerminal.focus();
+        requestAnimationFrame(() => siteTerminal.focus());
+      }
       break;
     }
     case 'assistant-term-new': {
+      ui.terminalMobileMenuOpen = false;
       await handleTerminalSessionAction('new');
       break;
     }
     case 'assistant-toggle-resume': {
+      ui.terminalMobileMenuOpen = false;
       ui.assistantShowResume = !ui.assistantShowResume;
       refreshAssistantTerminalUi();
       requestAnimationFrame(() => siteTerminal.fit());
@@ -3059,16 +3947,22 @@ document.addEventListener('click', async (e) => {
       break;
     }
     case 'assistant-term-reconnect': {
+      ui.terminalMobileMenuOpen = false;
+      refreshAssistantTerminalUi({ preserveInputFocus: true });
       siteTerminal.reconnect({ reset: true });
-      requestAnimationFrame(() => siteTerminal.focus());
+      if (!isCoarsePointerDevice()) {
+        requestAnimationFrame(() => siteTerminal.focus());
+      }
       fetchTerminalStatus();
       break;
     }
     case 'assistant-reload-page': {
+      ui.terminalMobileMenuOpen = false;
       window.location.reload();
       break;
     }
     case 'assistant-restart-reload': {
+      ui.terminalMobileMenuOpen = false;
       await restartAndReloadApp();
       break;
     }
@@ -3454,10 +4348,64 @@ document.addEventListener('input', (e) => {
 
   if (e.target.id === 'assistant-resume-uuid') {
     ui.assistantResumeInput = e.target.value;
+    return;
+  }
+
+  if (e.target.matches?.('[data-font-size-input="true"]')) {
+    ui.terminalFontDraft = e.target.value;
   }
 });
 
+document.addEventListener(
+  'mousedown',
+  (e) => {
+    if (
+      ui.terminalEditingFont &&
+      e.target?.closest?.('[data-action="assistant-font-dec"], [data-action="assistant-font-inc"]')
+    ) {
+      ui.terminalSkipFontBlurCommit = true;
+    }
+  },
+  true,
+);
+
+document.addEventListener(
+  'blur',
+  (e) => {
+    if (e.target?.matches?.('[data-font-size-input="true"]')) {
+      if (ui.terminalSkipFontBlurCommit) {
+        ui.terminalSkipFontBlurCommit = false;
+        return;
+      }
+      commitTerminalFontSizeDraft(e.target.value);
+    }
+  },
+  true,
+);
+
 document.addEventListener('keydown', (e) => {
+  if (e.target?.matches?.('[data-font-size-input="true"]')) {
+    e.stopPropagation();
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      ui.terminalSkipFontBlurCommit = true;
+      commitTerminalFontSizeDraft(e.target.value);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      cancelTerminalFontSizeEdit();
+    } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      const cur = Number.parseFloat(String(e.target.value).replace(/\s*px$/i, '').trim());
+      const base = Number.isFinite(cur) ? cur : ui.terminalFontSize;
+      const defaultSize = getDefaultTerminalFontSize(isCoarsePointerDevice());
+      const next = clampTerminalFontSize(base + (e.key === 'ArrowUp' ? 0.5 : -0.5), defaultSize);
+      const formatted = formatFontSizeLabel(next);
+      e.target.value = formatted;
+      ui.terminalFontDraft = formatted;
+    }
+    return;
+  }
+
   if (e.target?.id === 'assistant-resume-uuid' && e.key === 'Enter' && !e.isComposing) {
     e.preventDefault();
     const uuid = e.target.value.trim();
@@ -3501,8 +4449,14 @@ document.addEventListener('keydown', (e) => {
   }
 
   if (e.key === 'Escape') {
-    // Never hijack Escape when the live xterm.js terminal is focused (e.g., closing agy /model menu)
-    if (e.target?.closest?.('#site-terminal-mount, .xterm')) {
+    // Exit in-place touch selection mode cleanly on Esc
+    if (ui.assistantOpen && siteTerminal.isSelectMode()) {
+      e.preventDefault();
+      siteTerminal.exitSelectMode();
+      return;
+    }
+    // Never hijack Escape when the live xterm.js terminal or keybar is focused (e.g., closing agy /model menu)
+    if (e.target?.closest?.('#site-terminal-mount, .xterm, #site-terminal-keybar-slot')) {
       return;
     }
     if (ui.gpuOverviewOpen) {
@@ -3513,13 +4467,19 @@ document.addEventListener('keydown', (e) => {
       closeModals();
     } else if (ui.drawerPaneKey) {
       closeDrawer();
+    } else if (ui.assistantOpen && ui.terminalMobileMenuOpen) {
+      ui.terminalMobileMenuOpen = false;
+      refreshAssistantTerminalUi({ preserveInputFocus: true });
     } else if (ui.assistantOpen && ui.assistantShowResume) {
       ui.assistantShowResume = false;
       refreshAssistantTerminalUi();
       requestAnimationFrame(() => {
         siteTerminal.fit();
-        siteTerminal.focus();
+        if (!isCoarsePointerDevice()) siteTerminal.focus();
       });
+    } else if (ui.assistantOpen && ui.terminalFullscreen) {
+      // NEVER hijack Escape to exit Fullscreen! Keep Esc for the terminal.
+      return;
     } else if (ui.assistantOpen) {
       closeAssistantDrawer();
     } else if (ui.highlightedPaneKey) {
@@ -3603,6 +4563,7 @@ if (typeof window !== 'undefined' && window.visualViewport) {
   };
   window.visualViewport.addEventListener('resize', onVisualViewportChange);
   window.visualViewport.addEventListener('scroll', onVisualViewportChange);
+  window.addEventListener('orientationchange', onVisualViewportChange);
 }
 
 // Sidebar collapse/expand smoothly widens/narrows #gantt-viewport at 60fps in CSS lockstep (#184).

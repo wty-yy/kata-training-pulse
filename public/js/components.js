@@ -17,6 +17,13 @@ import {
   comparePanesByCudaAsc,
 } from './gantt.js';
 import { t, getLang, localizeBackendMessage } from './i18n.js';
+import {
+  MIN_TERMINAL_FONT_SIZE,
+  MAX_TERMINAL_FONT_SIZE,
+  formatFontSizeLabel,
+  formatActiveModifiersLabel,
+  hasActiveModifiers,
+} from './terminal_helpers.js';
 export { comparePanesByCudaAsc };
 
 const CLOSE_SVG =
@@ -36,6 +43,60 @@ const TERMINAL_SVG =
 
 const WIDE_SVG =
   '<svg class="icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 3.5H2.5v3M10.5 3.5h3v3M5.5 12.5H2.5v-3M10.5 12.5h3v-3"/></svg>';
+
+const FULLSCREEN_ENTER_SVG =
+  '<svg class="icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/></svg>';
+
+const FULLSCREEN_EXIT_SVG =
+  '<svg class="icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2.5V6H2.5M13.5 6H10V2.5M10 13.5V10h3.5M2.5 10H6v3.5"/></svg>';
+
+const MOON_SM_SVG =
+  '<svg class="icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 10.2A5.5 5.5 0 0 1 5.8 2.8a5.5 5.5 0 1 0 7.4 7.4Z"/></svg>';
+
+const SUN_SM_SVG =
+  '<svg class="icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1.75v1.5M8 12.75v1.5M1.75 8h1.5M12.75 8h1.5M3.58 3.58l1.06 1.06M11.36 11.36l1.06 1.06M12.42 3.58l-1.06 1.06M4.64 11.36l-1.06 1.06"/></svg>';
+
+const BACK_ARROW_SVG =
+  '<svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.5 3.5L6 8l4.5 4.5"/><path d="M6.25 8H13"/></svg>';
+
+const MORE_DOTS_SVG =
+  '<svg class="icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3.25" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/><circle cx="12.75" cy="8" r="1.25"/></svg>';
+
+const MINUS_SVG =
+  '<svg class="icon-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3.5 8h9"/></svg>';
+
+const PLUS_SVG =
+  '<svg class="icon-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg>';
+
+const ARROW_UP_SVG =
+  '<svg class="icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 12.5V3.5M4.25 7.25L8 3.5l3.75 3.75"/></svg>';
+
+const ARROW_DOWN_SVG =
+  '<svg class="icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3.5v9M4.25 8.75L8 12.5l3.75-3.75"/></svg>';
+
+const ARROW_LEFT_SVG =
+  '<svg class="icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 8h-9M7.25 4.25L3.5 8l3.75 3.75"/></svg>';
+
+const ARROW_RIGHT_SVG =
+  '<svg class="icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8h9M8.75 4.25L12.5 8l-3.75 3.75"/></svg>';
+
+const RETURN_KEY_SVG =
+  '<svg class="icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.75 4v3.25a2 2 0 0 1-2 2H3.5"/><path d="M6.25 6.5L3.5 9.25 6.25 12"/></svg>';
+
+const KEYBOARD_SVG =
+  '<svg class="icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="3.5" width="13" height="9" rx="1.6"/><path d="M4 6.5h.5M6.5 6.5h.5M9 6.5h.5M11.5 6.5h.5M4.5 9.75h7"/></svg>';
+
+const TEXT_SELECT_SVG =
+  '<svg class="icon-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 3h7M8 3v10M4.5 13h7"/></svg>';
+
+const IMAGE_PLUS_SVG =
+  '<svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1.6"/><circle cx="5.75" cy="6.25" r="1"/><path d="M2.5 11.25l3.25-3 2.5 2.25 2-1.75 3.25 2.5"/></svg>';
+
+const COPY_BTN_SVG =
+  '<svg class="icon-xs" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="7.5" height="8.5" rx="1.4"/><path d="M10.5 5.5V3.6A1.1 1.1 0 0 0 9.4 2.5H4.1A1.1 1.1 0 0 0 3 3.6v6.8a1.1 1.1 0 0 0 1.1 1.1H5.5"/></svg>';
+
+const SCROLL_BOTTOM_SVG =
+  '<svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v9.5M4 8.75L8 12.75l4-4"/></svg>';
 
 const CHEVRON_DOWN_SVG =
   '<svg class="ui-accordion-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>';
@@ -1355,8 +1416,55 @@ export function renderServerToc(
 }
 
 // ============================================================================
-// Built-in Webpage Manager Live agy PTY Web Terminal Drawer (#104)
+// Built-in Webpage Manager Live agy PTY Web Terminal Drawer
+// Agent-Monitor-grade edge-to-edge terminal visuals, compact toolbar & mobile UX
 // ============================================================================
+
+function renderTerminalZoomPillHtml({
+  fontSize = 13,
+  editingFontSize = false,
+  fontDraft = '',
+} = {}) {
+  const sizeLabel = formatFontSizeLabel(fontSize);
+  const canDec = Number(fontSize) > MIN_TERMINAL_FONT_SIZE;
+  const canInc = Number(fontSize) < MAX_TERMINAL_FONT_SIZE;
+  const triggerTitle = t('assistant.fontSizeTriggerTitle', {
+    min: MIN_TERMINAL_FONT_SIZE,
+    max: MAX_TERMINAL_FONT_SIZE,
+  });
+  const centerHtml = editingFontSize
+    ? `<input type="text"
+              inputmode="decimal"
+              class="term-font-input mono tabular-nums"
+              data-font-size-input="true"
+              value="${escapeAttr(fontDraft || sizeLabel)}"
+              aria-label="${escapeAttr(t('assistant.fontSizeInputAria'))}"
+              placeholder="${escapeAttr(sizeLabel)}">`
+    : `<button type="button"
+               class="term-font-trigger mono tabular-nums"
+               data-action="assistant-font-edit"
+               data-font-size-trigger="true"
+               title="${escapeAttr(triggerTitle)}"
+               aria-label="${escapeAttr(t('assistant.fontSizeTriggerAria', { size: sizeLabel }))}">${escapeHtml(sizeLabel)}px</button>`;
+
+  return `
+    <div class="term-zoom-pill" role="group" aria-label="${escapeAttr(t('assistant.zoomGroupAria'))}">
+      <button type="button"
+              class="term-zoom-btn"
+              data-action="assistant-font-dec"
+              ${canDec ? '' : 'disabled'}
+              title="${escapeAttr(t('assistant.zoomOutTitle'))}"
+              aria-label="${escapeAttr(t('assistant.zoomOutAria'))}">${MINUS_SVG}</button>
+      ${centerHtml}
+      <button type="button"
+              class="term-zoom-btn"
+              data-action="assistant-font-inc"
+              ${canInc ? '' : 'disabled'}
+              title="${escapeAttr(t('assistant.zoomInTitle'))}"
+              aria-label="${escapeAttr(t('assistant.zoomInAria'))}">${PLUS_SVG}</button>
+    </div>
+  `;
+}
 
 export function renderAssistantTerminalHeader(
   {
@@ -1368,6 +1476,13 @@ export function renderAssistantTerminalHeader(
     localConversations = [],
     resumeInput = '',
     isWide = false,
+    isFullscreen = false,
+    termTheme = 'dark',
+    fontSize = 13,
+    editingFontSize = false,
+    fontDraft = '',
+    dims = { cols: 100, rows: 36 },
+    showMobileMenu = false,
     busyAction = '',
   } = {},
   nowMs = Date.now()
@@ -1384,6 +1499,12 @@ export function renderAssistantTerminalHeader(
     detail: wsDetail ? ` (${wsDetail})` : '',
     session: sessionName,
   });
+
+  const isDarkTerm = termTheme !== 'light';
+  const cols = Number(dims?.cols) || 100;
+  const rows = Number(dims?.rows) || 36;
+  const dimsText = `${cols}×${rows}`;
+  const mobileDimsText = `${t('assistant.colsShort', { cols })} · ${dimsText}`;
 
   const convPillHtml = conversationId
     ? `<button type="button" class="chip-btn term-uuid-pill" data-action="copy-text" data-text="${escapeAttr(conversationId)}" title="${escapeAttr(t('assistant.copyUuidTitle', { id: conversationId }))}">agy: ${escapeHtml(conversationId.slice(0, 8))}</button>`
@@ -1416,40 +1537,314 @@ export function renderAssistantTerminalHeader(
     `
     : '';
 
-  return `
-    <div class="assistant-header-top">
-      <div class="assistant-header-left">
-        <span class="assistant-brand-icon">${TERMINAL_SVG}</span>
-        <h2 class="assistant-title">${escapeHtml(t('assistant.title'))}</h2>
-        <span class="term-status-pill ${st.cls}" id="site-terminal-status" title="${escapeAttr(statusTitle)}">
-          <span class="status-dot ${st.dot}"></span>
-          <span>${escapeHtml(st.label)}</span>
-        </span>
-        ${convPillHtml}
-      </div>
-      <div class="assistant-header-right">
-        <button type="button" class="btn btn-ghost btn-sm" data-action="assistant-toggle-wide" title="${escapeAttr(isWide ? t('assistant.modeNormalTitle') : t('assistant.modeWideTitle'))}">
-          ${WIDE_SVG}
-          <span>${escapeHtml(isWide ? t('assistant.modeNormal') : t('assistant.modeWide'))}</span>
+  const zoomPillHtml = renderTerminalZoomPillHtml({ fontSize, editingFontSize, fontDraft });
+
+  const mobileMenuHtml = showMobileMenu
+    ? `
+      <div class="term-mobile-menu" id="assistant-mobile-menu" role="menu">
+        <button type="button" class="term-mobile-menu-item mono" role="menuitem" data-action="assistant-term-model" ${busyAction ? 'disabled' : ''}>
+          <span>/model</span>
         </button>
-        <button type="button" class="btn btn-icon-ghost" data-action="close-assistant-drawer" title="${escapeAttr(t('assistant.closeTitle'))}" aria-label="${escapeAttr(t('assistant.closeAria'))}">${CLOSE_SVG}</button>
+        <button type="button" class="term-mobile-menu-item" role="menuitem" data-action="assistant-term-new" ${busyAction ? 'disabled' : ''}>
+          <span>${escapeHtml(t('assistant.newAgy'))}</span>
+        </button>
+        <button type="button" class="term-mobile-menu-item ${showResumePicker ? 'is-active' : ''}" role="menuitem" data-action="assistant-toggle-resume" ${busyAction ? 'disabled' : ''}>
+          <span>${escapeHtml(t('assistant.resumeId'))}</span>
+        </button>
+        <div class="term-mobile-menu-sep" role="separator"></div>
+        <button type="button" class="term-mobile-menu-item" role="menuitem" data-action="assistant-toggle-term-theme">
+          ${isDarkTerm ? MOON_SM_SVG : SUN_SM_SVG}
+          <span>${escapeHtml(isDarkTerm ? t('assistant.darkTerm') : t('assistant.lightTerm'))}</span>
+        </button>
+        <button type="button" class="term-mobile-menu-item ${isFullscreen ? 'is-active' : ''}" role="menuitem" data-action="assistant-toggle-fullscreen">
+          ${isFullscreen ? FULLSCREEN_EXIT_SVG : FULLSCREEN_ENTER_SVG}
+          <span>${escapeHtml(isFullscreen ? t('assistant.exitFullscreen') : t('assistant.fullscreen'))}</span>
+        </button>
+        <div class="term-mobile-menu-sep" role="separator"></div>
+        <button type="button" class="term-mobile-menu-item" role="menuitem" data-action="assistant-reload-page">
+          ${RELOAD_SVG}
+          <span>${escapeHtml(t('assistant.reloadPage'))}</span>
+        </button>
+        <button type="button" class="term-mobile-menu-item is-warn" role="menuitem" data-action="assistant-restart-reload">
+          ${BOLT_SVG}
+          <span>${escapeHtml(t('assistant.restartService'))}</span>
+        </button>
+      </div>
+    `
+    : '';
+
+  return `
+    <!-- Desktop Compact Header + Action Strip -->
+    <div class="term-header-desktop">
+      <div class="assistant-header-top">
+        <div class="assistant-header-left">
+          <span class="term-status-dot-wrap ${st.cls}" id="site-terminal-status" title="${escapeAttr(statusTitle)}">
+            <span class="status-dot ${st.dot}"></span>
+          </span>
+          <h2 class="assistant-title">${escapeHtml(t('assistant.title'))}</h2>
+          <span class="term-dims-inline mono tabular-nums" data-term-dims="true" title="${escapeAttr(statusTitle)}">${escapeHtml(dimsText)}</span>
+        </div>
+        <div class="assistant-header-right">
+          ${zoomPillHtml}
+          <button type="button"
+                  class="term-hdr-btn ${isDarkTerm ? 'is-active' : ''}"
+                  data-action="assistant-toggle-term-theme"
+                  title="${escapeAttr(isDarkTerm ? t('assistant.darkTermTitle') : t('assistant.lightTermTitle'))}"
+                  aria-label="${escapeAttr(isDarkTerm ? t('assistant.darkTerm') : t('assistant.lightTerm'))}">
+            ${isDarkTerm ? MOON_SM_SVG : SUN_SM_SVG}
+            <span class="term-hdr-label">${escapeHtml(isDarkTerm ? t('assistant.darkTerm') : t('assistant.lightTerm'))}</span>
+          </button>
+          <button type="button"
+                  class="term-hdr-btn"
+                  data-action="assistant-term-reconnect"
+                  ${busyAction ? 'disabled' : ''}
+                  title="${escapeAttr(t('assistant.reconnectTitle'))}"
+                  aria-label="${escapeAttr(t('assistant.reconnect'))}">
+            ${RELOAD_SVG}
+            <span class="term-hdr-label">${escapeHtml(t('assistant.reconnect'))}</span>
+          </button>
+          ${
+            isFullscreen
+              ? ''
+              : `<button type="button"
+                         class="term-hdr-btn ${isWide ? 'is-active' : ''}"
+                         data-action="assistant-toggle-wide"
+                         title="${escapeAttr(isWide ? t('assistant.modeNormalTitle') : t('assistant.modeWideTitle'))}"
+                         aria-label="${escapeAttr(isWide ? t('assistant.modeNormal') : t('assistant.modeWide'))}">
+                   ${WIDE_SVG}
+                   <span class="term-hdr-label">${escapeHtml(isWide ? t('assistant.modeNormal') : t('assistant.modeWide'))}</span>
+                 </button>`
+          }
+          <button type="button"
+                  class="term-hdr-btn ${isFullscreen ? 'is-active' : ''}"
+                  data-action="assistant-toggle-fullscreen"
+                  title="${escapeAttr(isFullscreen ? t('assistant.exitFullscreen') : t('assistant.fullscreen'))}"
+                  aria-label="${escapeAttr(isFullscreen ? t('assistant.exitFullscreen') : t('assistant.fullscreen'))}">
+            ${isFullscreen ? FULLSCREEN_EXIT_SVG : FULLSCREEN_ENTER_SVG}
+            <span class="term-hdr-label">${escapeHtml(isFullscreen ? t('assistant.exitFullscreen') : t('assistant.fullscreen'))}</span>
+          </button>
+          <button type="button"
+                  class="term-hdr-icon-btn"
+                  data-action="close-assistant-drawer"
+                  title="${escapeAttr(t('assistant.closeTitle'))}"
+                  aria-label="${escapeAttr(t('assistant.closeAria'))}">${CLOSE_SVG}</button>
+        </div>
+      </div>
+
+      <div class="assistant-term-toolbar">
+        <div class="assistant-term-toolbar-group">
+          <button type="button" class="term-action-btn is-accent mono" data-action="assistant-term-model" title="${escapeAttr(t('assistant.modelTitle'))}" ${busyAction ? 'disabled' : ''}>/model</button>
+          <button type="button" class="term-action-btn" data-action="assistant-term-new" title="${escapeAttr(t('assistant.newAgyTitle'))}" ${busyAction ? 'disabled' : ''}>${escapeHtml(t('assistant.newAgy'))}</button>
+          <button type="button" class="term-action-btn ${showResumePicker ? 'is-accent' : ''}" data-action="assistant-toggle-resume" title="${escapeAttr(t('assistant.resumeIdTitle'))}" ${busyAction ? 'disabled' : ''}>${escapeHtml(t('assistant.resumeId'))}</button>
+          ${convPillHtml}
+        </div>
+        <div class="assistant-term-toolbar-group">
+          <button type="button" class="term-action-btn" data-action="assistant-reload-page" title="${escapeAttr(t('assistant.reloadPageTitle'))}">${RELOAD_SVG}<span>${escapeHtml(t('assistant.reloadPage'))}</span></button>
+          <button type="button" class="term-action-btn is-warn" data-action="assistant-restart-reload" title="${escapeAttr(t('assistant.restartServiceTitle'))}">${BOLT_SVG}<span>${escapeHtml(t('assistant.restartService'))}</span></button>
+        </div>
       </div>
     </div>
 
-    <div class="assistant-term-toolbar">
-      <div class="assistant-term-toolbar-group">
-        <button type="button" class="btn btn-accent-tint btn-sm mono" data-action="assistant-term-model" title="${escapeAttr(t('assistant.modelTitle'))}" ${busyAction ? 'disabled' : ''}>/model</button>
-        <button type="button" class="btn btn-secondary btn-sm" data-action="assistant-term-new" title="${escapeAttr(t('assistant.newAgyTitle'))}" ${busyAction ? 'disabled' : ''}>${escapeHtml(t('assistant.newAgy'))}</button>
-        <button type="button" class="btn ${showResumePicker ? 'btn-accent-tint' : 'btn-ghost'} btn-sm" data-action="assistant-toggle-resume" title="${escapeAttr(t('assistant.resumeIdTitle'))}" ${busyAction ? 'disabled' : ''}>${escapeHtml(t('assistant.resumeId'))}</button>
-      </div>
-      <div class="assistant-term-toolbar-group">
-        <button type="button" class="btn btn-ghost btn-sm" data-action="assistant-term-reconnect" title="${escapeAttr(t('assistant.reconnectTitle'))}" ${busyAction ? 'disabled' : ''}>${escapeHtml(t('assistant.reconnect'))}</button>
-        <button type="button" class="btn btn-ghost btn-sm" data-action="assistant-reload-page" title="${escapeAttr(t('assistant.reloadPageTitle'))}">${RELOAD_SVG}<span>${escapeHtml(t('assistant.reloadPage'))}</span></button>
-        <button type="button" class="btn btn-warn-tint btn-sm" data-action="assistant-restart-reload" title="${escapeAttr(t('assistant.restartServiceTitle'))}">${BOLT_SVG}<span>${escapeHtml(t('assistant.restartService'))}</span></button>
+    <!-- Mobile Compact 1-Row Header + Thin Terminal Sub-bar -->
+    <div class="term-header-mobile">
+      ${
+        isFullscreen
+          ? ''
+          : `<div class="term-mobile-topbar">
+               <div class="term-mobile-topbar-left">
+                 <button type="button"
+                         class="term-mobile-icon-btn"
+                         data-action="close-assistant-drawer"
+                         title="${escapeAttr(t('assistant.closeTitle'))}"
+                         aria-label="${escapeAttr(t('assistant.backAria'))}">${BACK_ARROW_SVG}</button>
+                 <span class="term-status-dot-wrap ${st.cls}" title="${escapeAttr(statusTitle)}">
+                   <span class="status-dot ${st.dot}"></span>
+                 </span>
+                 <h2 class="term-mobile-title truncate">${escapeHtml(t('assistant.title'))}</h2>
+               </div>
+               <div class="term-mobile-topbar-right">
+                 <button type="button"
+                         class="term-mobile-icon-btn ${showMobileMenu ? 'is-active' : ''}"
+                         data-action="assistant-toggle-mobile-menu"
+                         aria-haspopup="menu"
+                         aria-expanded="${showMobileMenu ? 'true' : 'false'}"
+                         title="${escapeAttr(t('assistant.moreActions'))}"
+                         aria-label="${escapeAttr(t('assistant.moreActions'))}">${MORE_DOTS_SVG}</button>
+               </div>
+               ${mobileMenuHtml}
+             </div>`
+      }
+      <div class="term-mobile-subbar">
+        <div class="term-mobile-subbar-left">
+          ${
+            isFullscreen
+              ? `<button type="button"
+                         class="term-mobile-sub-icon-btn"
+                         data-action="close-assistant-drawer"
+                         title="${escapeAttr(t('assistant.closeTitle'))}"
+                         aria-label="${escapeAttr(t('assistant.backAria'))}">${BACK_ARROW_SVG}</button>
+                 <span class="term-status-dot-wrap ${st.cls}" title="${escapeAttr(statusTitle)}">
+                   <span class="status-dot ${st.dot}"></span>
+                 </span>`
+              : ''
+          }
+          <span class="term-mobile-dims mono tabular-nums" data-term-dims-mobile="true">${escapeHtml(mobileDimsText)}</span>
+        </div>
+        <div class="term-mobile-subbar-right">
+          ${zoomPillHtml}
+          <button type="button"
+                  class="term-mobile-sub-icon-btn"
+                  data-action="assistant-term-reconnect"
+                  ${busyAction ? 'disabled' : ''}
+                  title="${escapeAttr(t('assistant.reconnectTitle'))}"
+                  aria-label="${escapeAttr(t('assistant.reconnect'))}">${RELOAD_SVG}</button>
+          <button type="button"
+                  class="term-mobile-sub-pill ${isFullscreen ? 'is-active' : ''}"
+                  data-action="assistant-toggle-fullscreen"
+                  title="${escapeAttr(isFullscreen ? t('assistant.exitFullscreen') : t('assistant.fullscreen'))}"
+                  aria-label="${escapeAttr(isFullscreen ? t('assistant.exitFullscreen') : t('assistant.fullscreen'))}">
+            ${isFullscreen ? FULLSCREEN_EXIT_SVG : FULLSCREEN_ENTER_SVG}
+            <span>${escapeHtml(isFullscreen ? t('assistant.exitShort') : t('assistant.fullscreenShort'))}</span>
+          </button>
+        </div>
       </div>
     </div>
 
     ${resumePickerHtml}
+  `;
+}
+
+export function renderAssistantMobileKeybarHtml({
+  modifiers = { ctrl: false, alt: false, shift: false },
+  selectMode = false,
+  moreKeysOpen = false,
+  uploadingImage = false,
+  hasDraft = false,
+} = {}) {
+  const anyModArmed = hasActiveModifiers(modifiers);
+  const armedLabel = anyModArmed ? formatActiveModifiersLabel(modifiers) : '';
+  const trayOpen = moreKeysOpen || anyModArmed;
+
+  return `
+    <div class="term-mobile-keybar" data-mobile-keybar="true" role="toolbar" aria-label="${escapeAttr(t('keybar.toolbarAria'))}">
+      <!-- Expandable Extra Keys Tray (opens cleanly ABOVE Row 1 when ⌨ is tapped) -->
+      <div class="term-keybar-tray ${trayOpen ? 'is-open' : ''}" data-keybar-tray="true" ${trayOpen ? '' : 'hidden'}>
+        <div class="term-keybar-tray-row">
+          <button type="button" tabindex="-1" class="term-keycap term-keycap-flex ${modifiers.ctrl ? 'is-mod-active' : ''}" data-keybar-mod="ctrl" aria-pressed="${modifiers.ctrl ? 'true' : 'false'}" aria-label="${escapeAttr(modifiers.ctrl ? t('keybar.disableMod', { mod: t('keybar.modCtrl') }) : t('keybar.enableMod', { mod: t('keybar.modCtrl') }))}">
+            <span>Ctrl</span>
+            <span class="term-keycap-dot" aria-hidden="true" ${modifiers.ctrl ? '' : 'hidden'}></span>
+          </button>
+          <button type="button" tabindex="-1" class="term-keycap term-keycap-flex ${modifiers.alt ? 'is-mod-active' : ''}" data-keybar-mod="alt" aria-pressed="${modifiers.alt ? 'true' : 'false'}" aria-label="${escapeAttr(modifiers.alt ? t('keybar.disableMod', { mod: t('keybar.modAlt') }) : t('keybar.enableMod', { mod: t('keybar.modAlt') }))}">
+            <span>Alt</span>
+            <span class="term-keycap-dot" aria-hidden="true" ${modifiers.alt ? '' : 'hidden'}></span>
+          </button>
+          <button type="button" tabindex="-1" class="term-keycap term-keycap-flex ${modifiers.shift ? 'is-mod-active' : ''}" data-keybar-mod="shift" aria-pressed="${modifiers.shift ? 'true' : 'false'}" aria-label="${escapeAttr(modifiers.shift ? t('keybar.disableMod', { mod: t('keybar.modShift') }) : t('keybar.enableMod', { mod: t('keybar.modShift') }))}">
+            <span>Shift</span>
+            <span class="term-keycap-dot" aria-hidden="true" ${modifiers.shift ? '' : 'hidden'}></span>
+          </button>
+          <button type="button" tabindex="-1" class="term-keycap term-keycap-flex-lg is-altm" data-keybar-key="alt_m" aria-label="${escapeAttr(t('keybar.sendAltM'))}">Alt+M</button>
+          <button type="button" tabindex="-1" class="term-keycap term-keycap-arrow" data-keybar-arrow="left" aria-label="${escapeAttr(t('keybar.arrowLeft'))}">${ARROW_LEFT_SVG}</button>
+          <button type="button" tabindex="-1" class="term-keycap term-keycap-arrow" data-keybar-arrow="right" aria-label="${escapeAttr(t('keybar.arrowRight'))}">${ARROW_RIGHT_SVG}</button>
+          <button type="button" tabindex="-1" class="term-keycap term-keycap-insert" data-keybar-insert-only="true" ${hasDraft ? '' : 'disabled'} title="${escapeAttr(t('keybar.composerInsertOnlyTitle'))}">${escapeHtml(t('keybar.composerInsertOnly'))}</button>
+        </div>
+        <div class="term-keybar-armed-row" data-keybar-armed-row="true" ${anyModArmed ? '' : 'hidden'}>
+          <button type="button" tabindex="-1" class="term-keybar-armed-badge" data-keybar-clear-mods="true" title="${escapeAttr(t('keybar.clearModTitle'))}" aria-label="${escapeAttr(t('keybar.clearModAria', { label: armedLabel }))}">
+            <span class="term-keybar-armed-dot" aria-hidden="true"></span>
+            <span class="term-keybar-armed-text mono" data-keybar-armed-text="true">${escapeHtml(armedLabel)}+... <span class="term-keybar-armed-wait">${escapeHtml(t('keybar.waitingInput'))}</span></span>
+            ${CLOSE_SVG}
+          </button>
+        </div>
+      </div>
+
+      <!-- Row 1: Quick Keys (Esc | Ctrl+C | Tab | Select | Up | Down | More) -->
+      <div class="term-keybar-quick">
+        <button type="button" tabindex="-1" class="term-keycap term-keycap-flex" data-keybar-key="esc" aria-label="${escapeAttr(t('keybar.sendEsc'))}">Esc</button>
+        <button type="button" tabindex="-1" class="term-keycap term-keycap-flex-lg is-danger" data-keybar-key="ctrl_c" aria-label="${escapeAttr(t('keybar.sendCtrlC'))}">Ctrl+C</button>
+        <button type="button" tabindex="-1" class="term-keycap term-keycap-flex-sm" data-keybar-key="tab" aria-label="${escapeAttr(t('keybar.sendTab'))}">Tab</button>
+        <button type="button" tabindex="-1" class="term-keycap term-keycap-select ${selectMode ? 'is-select-active' : ''}" data-keybar-select="true" aria-pressed="${selectMode ? 'true' : 'false'}" aria-label="${escapeAttr(selectMode ? t('keybar.exitSelect') : t('keybar.enterSelect'))}">
+          ${TEXT_SELECT_SVG}
+          <span data-keybar-select-label="true">${escapeHtml(t('keybar.select'))}</span>
+        </button>
+        <button type="button" tabindex="-1" class="term-keycap term-keycap-arrow" data-keybar-arrow="up" aria-label="${escapeAttr(t('keybar.arrowUp'))}">${ARROW_UP_SVG}</button>
+        <button type="button" tabindex="-1" class="term-keycap term-keycap-arrow" data-keybar-arrow="down" aria-label="${escapeAttr(t('keybar.arrowDown'))}">${ARROW_DOWN_SVG}</button>
+        <button type="button" tabindex="-1" class="term-keycap term-keycap-more ${trayOpen ? 'is-mod-active' : ''}" data-keybar-more="true" aria-expanded="${trayOpen ? 'true' : 'false'}" title="${escapeAttr(moreKeysOpen ? t('keybar.hideMoreKeys') : t('keybar.moreKeys'))}" aria-label="${escapeAttr(moreKeysOpen ? t('keybar.hideMoreKeys') : t('keybar.moreKeys'))}">
+          ${KEYBOARD_SVG}
+          <span class="term-keycap-dot" data-keybar-more-dot="true" aria-hidden="true" ${anyModArmed && !moreKeysOpen ? '' : 'hidden'}></span>
+        </button>
+      </div>
+
+      <!-- Row 2: WeChat-Style Bottom Composer (Image | Message Input | Send/Enter) -->
+      <div class="term-wechat-composer" data-mobile-wechat-composer="true">
+        <input type="file" accept="image/*" multiple tabindex="-1" aria-hidden="true" id="site-term-image-input" class="sr-only">
+        <button type="button"
+                tabindex="-1"
+                class="term-composer-img-btn ${uploadingImage ? 'is-uploading' : ''}"
+                data-keybar-upload-image="true"
+                ${uploadingImage ? 'disabled' : ''}
+                title="${escapeAttr(t('keybar.uploadImageTitle'))}"
+                aria-label="${escapeAttr(uploadingImage ? t('keybar.uploadingImageAria') : t('keybar.uploadImageAria'))}">
+          <span class="term-composer-img-icon" data-upload-icon="true" ${uploadingImage ? 'hidden' : ''}>${IMAGE_PLUS_SVG}</span>
+          <span class="term-composer-img-spinner" data-upload-spinner="true" ${uploadingImage ? '' : 'hidden'} aria-hidden="true"></span>
+        </button>
+
+        <div class="term-composer-box" data-composer-box="true">
+          <textarea id="site-term-composer-input"
+                    class="term-composer-textarea"
+                    rows="1"
+                    enterkeyhint="enter"
+                    autocorrect="off"
+                    autocapitalize="none"
+                    spellcheck="false"
+                    data-mobile-composer-input="true"
+                    placeholder="${escapeAttr(anyModArmed ? t('keybar.composerArmedPlaceholder', { label: armedLabel }) : t('keybar.composerPlaceholder'))}"></textarea>
+
+          <button type="button"
+                  tabindex="-1"
+                  class="term-composer-send-btn ${hasDraft ? 'has-draft' : ''}"
+                  data-keybar-composer-send="true"
+                  title="${escapeAttr(hasDraft ? t('keybar.composerSendAria') : t('keybar.composerEnterAria'))}"
+                  aria-label="${escapeAttr(hasDraft ? t('keybar.composerSendAria') : t('keybar.composerEnterAria'))}">
+            <span class="term-send-arrow" data-send-arrow="true" ${hasDraft ? '' : 'hidden'}>${ARROW_UP_SVG}</span>
+            <span class="term-send-enter" data-send-enter="true" ${hasDraft ? 'hidden' : ''}>${RETURN_KEY_SVG}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+export function renderAssistantSelectionHudHtml() {
+  return `
+    <div id="site-terminal-select-hud" class="term-select-hud" hidden>
+      <div class="term-select-pill" data-terminal-select-bar="true">
+        <span class="term-select-pill-status">
+          <span class="term-select-pill-dot" aria-hidden="true"></span>
+          <span data-select-count-label="true">${escapeHtml(t('selectHud.dragToSelect'))}</span>
+        </span>
+        <button type="button"
+                class="term-select-pill-btn is-primary"
+                data-action="assistant-select-copy"
+                disabled>
+          ${COPY_BTN_SVG}
+          <span data-select-copy-label="true">${escapeHtml(t('selectHud.copy'))}</span>
+        </button>
+        <button type="button"
+                class="term-select-pill-btn"
+                data-action="assistant-select-line"
+                data-select-line-label="true">${escapeHtml(t('selectHud.selectLine'))}</button>
+        <button type="button"
+                class="term-select-pill-close"
+                data-action="assistant-select-close"
+                title="${escapeAttr(t('selectHud.exit'))}"
+                aria-label="${escapeAttr(t('selectHud.exit'))}">${CLOSE_SVG}</button>
+      </div>
+      <div class="term-select-handle term-select-handle-start" data-select-handle="start" hidden>
+        <span class="term-select-handle-drop"></span>
+      </div>
+      <div class="term-select-handle term-select-handle-end" data-select-handle="end" hidden>
+        <span class="term-select-handle-drop"></span>
+      </div>
+    </div>
   `;
 }
 
@@ -1477,6 +1872,8 @@ export function renderAssistantTerminalOverlay({ wsStatus = 'idle', wsDetail = '
 }
 
 export function renderAssistantTerminalShell(opts = {}, nowMs = Date.now()) {
+  const cols = Number(opts?.dims?.cols) || 100;
+  const rows = Number(opts?.dims?.rows) || 36;
   return `
     <div class="win-resize-w" data-resize-dir="w" role="separator" aria-orientation="vertical" aria-label="${escapeAttr(t('assistant.resizeW'))}" title="${escapeAttr(t('assistant.resizeW'))}"></div>
     <div class="win-resize-n" data-resize-dir="n" role="separator" aria-orientation="horizontal" aria-label="${escapeAttr(t('assistant.resizeN'))}" title="${escapeAttr(t('assistant.resizeN'))}">
@@ -1490,11 +1887,25 @@ export function renderAssistantTerminalShell(opts = {}, nowMs = Date.now()) {
     </div>
     <div class="assistant-terminal-body">
       <div id="site-terminal-mount" class="site-terminal-mount" aria-label="${escapeAttr(t('assistant.mountAria'))}"></div>
+      ${renderAssistantSelectionHudHtml()}
+      <button type="button"
+              id="site-terminal-scroll-bottom"
+              class="term-scroll-bottom-btn"
+              data-action="assistant-scroll-bottom"
+              title="${escapeAttr(t('assistant.scrollBottom'))}"
+              aria-label="${escapeAttr(t('assistant.scrollBottom'))}"
+              hidden>
+        ${SCROLL_BOTTOM_SVG}
+        <span class="term-scroll-bottom-dot" id="site-terminal-scroll-dot" aria-hidden="true" hidden></span>
+      </button>
       <div id="site-terminal-overlay" class="terminal-overlay-banner" hidden></div>
+    </div>
+    <div id="site-terminal-keybar-slot" class="assistant-keybar-slot">
+      ${renderAssistantMobileKeybarHtml(opts)}
     </div>
     <div class="assistant-terminal-footer">
       <span class="term-hint-text truncate">${escapeHtml(t('assistant.footerHint'))}</span>
-      <span class="term-dims-badge mono tabular-nums" id="site-terminal-dims">80×24</span>
+      <span class="term-dims-badge mono tabular-nums" id="site-terminal-dims" data-term-dims="true">${escapeHtml(`${cols}×${rows}`)}</span>
     </div>
   `;
 }

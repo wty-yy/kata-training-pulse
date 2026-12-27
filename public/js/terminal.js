@@ -1,53 +1,49 @@
 // ============================================================================
 // Embedded Live agy Web Terminal (xterm.js + FitAddon + RFC 6455 WebSocket)
-// Mobile & desktop terminal ergonomics:
-// - Capture-phase single-finger touch scroll (SGR/X10/Alt wheel + local 1:1 momentum)
-// - Two-finger pinch-to-zoom + Ctrl/Meta +/-/0 & Ctrl+Wheel font zoom
-// - Reliable Android tap-to-focus & Back-dismissed soft-keyboard re-open
-// - Two-tier atomic bracketed paste (DOM paste / insertFromPaste / bulk insertText / onData)
-// - WebSocket ping/pong liveness watchdog & mobile visibility/online wake recovery
+// Upgraded to match Kata Agent Monitor's terminal visuals & mobile ergonomics:
+// - EAW-safe mono-before-CJK typography & Dark/Light terminal themes
+// - Toggle-only in-place touch text selection ("选字") with teardrop handles
+//   and PTY output buffering while selecting
+// - Floating scroll-to-bottom tracking + unseen output indicator
+// - Sticky Ctrl/Alt/Shift modifiers, special key encoding, WeChat composer paste
+// - Kitty copy-on-select (unwrapping line.isWrapped), Ctrl+C/V text & image paste
+// - Client-side Canvas JPEG compression (<= 2.5 MiB) -> pasteAssistantTerminalImage
+// - Capture-phase single-finger touch scroll + 2-finger pinch zoom + WS liveness
 // ============================================================================
 
 import {
+  DIRECT_IMAGE_MAX_BYTES,
+  MAX_UPLOAD_IMAGE_BYTES,
+  TERMINAL_FONT_FAMILY,
+  applyModifiersToData,
   clampTerminalFontSize,
+  clearTerminalModifiers,
   clientPointToTerminalCell,
+  computeSelectionHandleGeometry,
+  computeXtermSelectionRange,
   encodeMouseWheelSequence,
+  encodeSpecialKey,
+  extractUnwrappedSelectionText,
+  findLogicalLineBounds,
+  findWordBoundsInBufferLine,
   formatBracketedPastePayload,
   getDefaultTerminalFontSize,
+  getTerminalTheme,
+  hasActiveModifiers,
+  isLikelyImageFile,
+  normalizeNativeImageMime,
+  sanitizePasteText,
   shouldUseAtomicPaste,
+  snapColToCharEnd,
+  snapColToCharStart,
+  toggleTerminalModifier,
 } from './terminal_helpers.js';
+import { copyToClipboard, pasteAssistantTerminalImage } from './api.js';
 import { t } from './i18n.js';
-
-const TERMINAL_THEME = {
-  background: '#0D1117',
-  foreground: '#E6EDF3',
-  cursor: '#58A6FF',
-  cursorAccent: '#0D1117',
-  selectionBackground: 'rgba(56, 139, 253, 0.35)',
-  selectionForeground: '#FFFFFF',
-  black: '#484F58',
-  red: '#FF7B72',
-  green: '#3FB950',
-  yellow: '#D29922',
-  blue: '#58A6FF',
-  magenta: '#BC8CFF',
-  cyan: '#39C5CF',
-  white: '#B1BAC4',
-  brightBlack: '#6E7681',
-  brightRed: '#FFA198',
-  brightGreen: '#56D364',
-  brightYellow: '#E3B341',
-  brightBlue: '#79C0FF',
-  brightMagenta: '#D2A8FF',
-  brightCyan: '#56D4DD',
-  brightWhite: '#F0F6FC',
-};
-
-const TERMINAL_FONT_FAMILY =
-  '"JetBrains Mono", "Fira Code", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
 
 const DESKTOP_FONT_STORAGE_KEY = 'training_pulse_term_font_desktop_v1';
 const MOBILE_FONT_STORAGE_KEY = 'training_pulse_term_font_mobile_v1';
+const TERM_THEME_STORAGE_KEY = 'training_pulse_term_theme_v1';
 
 const RECONNECT_DELAYS_MS = [800, 1600, 3000, 5000];
 const HEARTBEAT_INTERVAL_MS = 15000;
@@ -55,18 +51,26 @@ const HEARTBEAT_TIMEOUT_MS = 4500;
 const TOUCH_LOCK_THRESHOLD_PX = 8;
 const TOUCH_REMOTE_STEP_PX = 18;
 const REMOTE_WHEEL_COALESCE_MS = 32;
+const MAX_BUFFERED_PTY_BYTES = 512 * 1024;
+const MAX_CANVAS_EDGE = 8192;
 
-function isMobileEnvironment() {
+export function isMobileTerminalEnv() {
   if (typeof window === 'undefined') return false;
   if (window.innerWidth <= 640) return true;
   return Boolean(window.matchMedia?.('(pointer: coarse)')?.matches);
+}
+
+function isLoopbackHost() {
+  if (typeof window === 'undefined') return false;
+  const h = (window.location.hostname || '').toLowerCase();
+  return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '[::1]';
 }
 
 function getFontStorageKey(isMobile) {
   return isMobile ? MOBILE_FONT_STORAGE_KEY : DESKTOP_FONT_STORAGE_KEY;
 }
 
-function readStoredFontSize(isMobile) {
+export function readStoredTerminalFontSize(isMobile = isMobileTerminalEnv()) {
   const fallback = getDefaultTerminalFontSize(isMobile);
   try {
     const raw = localStorage.getItem(getFontStorageKey(isMobile));
@@ -82,11 +86,16 @@ function readStoredFontSize(isMobile) {
   return fallback;
 }
 
-/**
- * Restores xterm.js's hidden helper textarea value after intercepting an `input`
- * event so xterm.js's `_handleAnyTextareaChanges` (scheduled on Android `keydown(229)`)
- * never observes `ta.value.length < prev.length` and emits a spurious `\x7f` Backspace.
- */
+export function readStoredTerminalTheme() {
+  try {
+    const raw = localStorage.getItem(TERM_THEME_STORAGE_KEY);
+    if (raw === 'light' || raw === 'dark') return raw;
+  } catch {
+    /* ignore storage errors */
+  }
+  return 'dark';
+}
+
 function restoreTextareaAfterInsert(ta, inserted, prevSnapshot = null) {
   if (!ta) return;
   if (typeof prevSnapshot === 'string') {
@@ -106,6 +115,233 @@ function restoreTextareaAfterInsert(ta, inserted, prevSnapshot = null) {
   }
 }
 
+function extractClipboardImageFile(dt) {
+  if (!dt) return null;
+  if (dt.items) {
+    for (let i = 0; i < dt.items.length; i += 1) {
+      const item = dt.items[i];
+      if (item.kind === 'file' && item.type && item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) return file;
+      }
+    }
+  }
+  if (dt.files) {
+    for (let i = 0; i < dt.files.length; i += 1) {
+      const file = dt.files[i];
+      if (file && isLikelyImageFile(file)) return file;
+    }
+  }
+  return null;
+}
+
+function readBlobAsBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('IMAGE_READ_FAILED'));
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const comma = result.indexOf(',');
+      resolve(comma >= 0 ? result.slice(comma + 1) : result);
+    };
+    reader.readAsDataURL(blob);
+  });
+}
+
+function canvasToBlob(canvas, mimeType, quality) {
+  return new Promise((resolve) => {
+    try {
+      canvas.toBlob((blob) => resolve(blob), mimeType, quality);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function loadImageElement(blob) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('UNSUPPORTED_IMAGE_FORMAT'));
+    };
+    img.src = url;
+  });
+}
+
+async function prepareImageForPaste(file, targetMaxBytes = DIRECT_IMAGE_MAX_BYTES) {
+  const nativeMime = normalizeNativeImageMime(file?.type || '');
+  const needsTranscode = nativeMime === null;
+
+  if (
+    !needsTranscode &&
+    (file.size <= targetMaxBytes || nativeMime === 'image/gif' || typeof document === 'undefined')
+  ) {
+    return { blob: file, mimeType: nativeMime, compressed: false };
+  }
+
+  if (typeof document === 'undefined') {
+    if (nativeMime) return { blob: file, mimeType: nativeMime, compressed: false };
+    throw new Error('UNSUPPORTED_IMAGE_FORMAT');
+  }
+
+  let source = null;
+  let origWidth = 0;
+  let origHeight = 0;
+
+  try {
+    if (typeof createImageBitmap === 'function') {
+      try {
+        const bmp = await createImageBitmap(file);
+        source = bmp;
+        origWidth = bmp.width;
+        origHeight = bmp.height;
+      } catch {
+        const img = await loadImageElement(file);
+        source = img;
+        origWidth = img.naturalWidth || img.width;
+        origHeight = img.naturalHeight || img.height;
+      }
+    } else {
+      const img = await loadImageElement(file);
+      source = img;
+      origWidth = img.naturalWidth || img.width;
+      origHeight = img.naturalHeight || img.height;
+    }
+  } catch {
+    if (!needsTranscode && nativeMime) {
+      return { blob: file, mimeType: nativeMime, compressed: false };
+    }
+    throw new Error('UNSUPPORTED_IMAGE_FORMAT');
+  }
+
+  if (origWidth <= 0 || origHeight <= 0) {
+    if (source && typeof source.close === 'function') source.close();
+    if (!needsTranscode && nativeMime) {
+      return { blob: file, mimeType: nativeMime, compressed: false };
+    }
+    throw new Error('UNSUPPORTED_IMAGE_FORMAT');
+  }
+
+  const attempts = [
+    { maxEdge: MAX_CANVAS_EDGE, quality: 0.9 },
+    { maxEdge: MAX_CANVAS_EDGE, quality: 0.8 },
+    { maxEdge: 4096, quality: 0.85 },
+    { maxEdge: 3072, quality: 0.82 },
+    { maxEdge: 2048, quality: 0.78 },
+  ];
+
+  let bestBlob = null;
+  try {
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      if (!needsTranscode && nativeMime) {
+        return { blob: file, mimeType: nativeMime, compressed: false };
+      }
+      throw new Error('UNSUPPORTED_IMAGE_FORMAT');
+    }
+
+    let lastW = 0;
+    let lastH = 0;
+    for (const step of attempts) {
+      const longest = Math.max(origWidth, origHeight);
+      const scale = longest > step.maxEdge ? step.maxEdge / longest : 1;
+      const w = Math.max(1, Math.round(origWidth * scale));
+      const h = Math.max(1, Math.round(origHeight * scale));
+
+      if (w !== lastW || h !== lastH) {
+        canvas.width = w;
+        canvas.height = h;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(source, 0, 0, w, h);
+        lastW = w;
+        lastH = h;
+      }
+
+      const encoded = await canvasToBlob(canvas, 'image/jpeg', step.quality);
+      if (!encoded || encoded.size === 0) continue;
+      if (!bestBlob || encoded.size < bestBlob.size) {
+        bestBlob = encoded;
+      }
+      if (encoded.size <= targetMaxBytes) {
+        return { blob: encoded, mimeType: 'image/jpeg', compressed: true };
+      }
+    }
+  } finally {
+    if (source && typeof source.close === 'function') {
+      source.close();
+    }
+  }
+
+  if (bestBlob && (needsTranscode || bestBlob.size < file.size)) {
+    return { blob: bestBlob, mimeType: 'image/jpeg', compressed: true };
+  }
+  if (!needsTranscode && nativeMime) {
+    return { blob: file, mimeType: nativeMime, compressed: false };
+  }
+  throw new Error('UNSUPPORTED_IMAGE_FORMAT');
+}
+
+async function prepareImageUploadPayload(file, targetMaxBytes = DIRECT_IMAGE_MAX_BYTES) {
+  const prepared = await prepareImageForPaste(file, targetMaxBytes);
+  if (prepared.blob.size > MAX_UPLOAD_IMAGE_BYTES) {
+    throw new Error('IMAGE_TOO_LARGE');
+  }
+  const dataBase64 = await readBlobAsBase64(prepared.blob);
+  if (!dataBase64) {
+    throw new Error('IMAGE_READ_FAILED');
+  }
+  const rawName = typeof file?.name === 'string' && file.name.trim() ? file.name.trim() : '';
+  const ext = prepared.mimeType === 'image/jpeg' ? 'jpg' : prepared.mimeType.split('/')[1] || 'png';
+  const filename = rawName
+    ? prepared.compressed
+      ? rawName.replace(/\.[^.]+$/, '') + '.jpg'
+      : rawName
+    : `terminal-image.${ext}`;
+  return {
+    mimeType: prepared.mimeType,
+    dataBase64,
+    filename,
+    compressed: prepared.compressed,
+    sizeBytes: prepared.blob.size,
+  };
+}
+
+async function readClipboardTextSafe() {
+  if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) return null;
+  try {
+    const text = await navigator.clipboard.readText();
+    return text || null;
+  } catch {
+    return null;
+  }
+}
+
+async function readClipboardImageBlobSafe() {
+  if (typeof navigator === 'undefined' || typeof navigator.clipboard?.read !== 'function') {
+    return null;
+  }
+  try {
+    const items = await navigator.clipboard.read();
+    for (const item of items) {
+      const imgType = item.types.find((tp) => tp.startsWith('image/'));
+      if (imgType) {
+        return await item.getType(imgType);
+      }
+    }
+  } catch {
+    /* ignore permission denied / non-secure origin */
+  }
+  return null;
+}
+
 export class SiteTerminalController {
   constructor(callbacks = {}) {
     this.callbacks = callbacks;
@@ -120,22 +356,53 @@ export class SiteTerminalController {
     this.livenessTimer = null;
     this.fontResizeTimer = null;
     this.pinchHudTimer = null;
+    this.feedbackHudTimer = null;
     this.pinchHudEl = null;
+    this.feedbackHudEl = null;
     this.reconnectAttempt = 0;
     this.shouldStayConnected = false;
     this.status = 'idle'; // 'idle' | 'connecting' | 'connected' | 'disconnected'
     this.lastSentCols = 0;
     this.lastSentRows = 0;
     this.pendingTextQueue = [];
+    this.composerSubmitTimers = [];
+    this.scrollBottomTimers = [];
     this.dataDisposable = null;
     this.binaryDisposable = null;
     this.resizeDisposable = null;
+    this.scrollDisposable = null;
+    this.selectionDisposable = null;
     this.cleanupFns = [];
 
-    this.fontSize = readStoredFontSize(isMobileEnvironment());
+    this.fontSize = readStoredTerminalFontSize(isMobileTerminalEnv());
+    this.themeMode = readStoredTerminalTheme();
+    this.modifiers = clearTerminalModifiers();
+    this.uploadingImage = false;
+
+    // In-place toggle-only touch selection state ("选字")
+    this.selectMode = false;
+    this.selectionEndpoints = null;
+    this.handleDragState = null;
+    this.pendingPtyChunks = [];
+    this.pendingPtyBytes = 0;
+    this.pendingRefit = false;
+
+    // Scroll-to-bottom tracking (normal buffer + alt-screen/tmux remote scroll)
+    this.isAtBottom = true;
+    this.hasUnseenOutput = false;
+    this.remoteScrolledUp = false;
+    this.remoteScrollUpDepth = 0;
+    this.cancelMomentumFn = null;
+
+    // Desktop clipboard / touch focus guards
     this.lastTouchGestureAt = 0;
     this.lastTouchSeenAt = 0;
     this.taWasFocusedAtTouchStart = false;
+    this.lastDomPasteSeq = 0;
+    this.lastPlainCtrlVAt = -Infinity;
+    this.pasteFallbackTimer = null;
+    this.lastCopiedSelection = '';
+    this.lastCopiedAt = 0;
     this.maxVpHeight = { orient: 'port', maxH: 0 };
   }
 
@@ -163,11 +430,6 @@ export class SiteTerminalController {
     return curVvH;
   }
 
-  _isKeyboardLikelyOpen() {
-    const curVvH = this._updateMaxViewportHeight();
-    return curVvH > 0 && this.maxVpHeight.maxH - curVvH > 120;
-  }
-
   _showFontHud(size, { persistVisible = false } = {}) {
     if (!this.container) return;
     const parent = this.container.parentElement || this.container;
@@ -191,8 +453,43 @@ export class SiteTerminalController {
     }
   }
 
+  _showFeedbackHud(label, tone = 'ok') {
+    if (!label) return;
+    this.callbacks.onFeedback?.(label, tone);
+    if (!this.container) return;
+    const parent = this.container.parentElement || this.container;
+    if (!this.feedbackHudEl || !this.feedbackHudEl.isConnected) {
+      const hud = document.createElement('div');
+      hud.className = 'site-terminal-feedback-hud';
+      hud.setAttribute('aria-live', 'polite');
+      hud.hidden = true;
+      parent.appendChild(hud);
+      this.feedbackHudEl = hud;
+    }
+    this.feedbackHudEl.textContent = label;
+    this.feedbackHudEl.dataset.tone = tone;
+    this.feedbackHudEl.hidden = false;
+    clearTimeout(this.feedbackHudTimer);
+    const isProgress = label.includes('正在') || label.endsWith('...');
+    this.feedbackHudTimer = setTimeout(
+      () => {
+        this.feedbackHudTimer = null;
+        if (this.feedbackHudEl) this.feedbackHudEl.hidden = true;
+      },
+      isProgress ? 30_000 : 1800,
+    );
+  }
+
+  // ==========================================================================
+  // Font Size & Theme
+  // ==========================================================================
+
+  getFontSize() {
+    return this.fontSize;
+  }
+
   setFontSize(nextSize, { persist = true, showHud = false, activePinch = false } = {}) {
-    const mobile = isMobileEnvironment();
+    const mobile = isMobileTerminalEnv();
     const fallback = getDefaultTerminalFontSize(mobile);
     const resolved =
       typeof nextSize === 'function'
@@ -216,8 +513,15 @@ export class SiteTerminalController {
       }
     }
 
+    this.callbacks.onFontSizeChange?.(resolved);
+
     if (this.term) {
       this.term.options.fontSize = resolved;
+      if (this.selectMode) {
+        this.pendingRefit = true;
+        requestAnimationFrame(() => this._syncSelectionHud());
+        return resolved;
+      }
       try {
         this.fitAddon?.fit();
       } catch {
@@ -236,6 +540,592 @@ export class SiteTerminalController {
     return resolved;
   }
 
+  getThemeMode() {
+    return this.themeMode;
+  }
+
+  setThemeMode(nextMode, { persist = true } = {}) {
+    const resolved = nextMode === 'light' ? 'light' : 'dark';
+    this.themeMode = resolved;
+    if (persist) {
+      try {
+        localStorage.setItem(TERM_THEME_STORAGE_KEY, resolved);
+      } catch {
+        /* ignore storage errors */
+      }
+    }
+    if (this.term) {
+      this.term.options.theme = getTerminalTheme(resolved);
+    }
+    this.callbacks.onThemeChange?.(resolved);
+    return resolved;
+  }
+
+  toggleThemeMode() {
+    return this.setThemeMode(this.themeMode === 'dark' ? 'light' : 'dark');
+  }
+
+  // ==========================================================================
+  // Sticky Modifiers, Special Keys & WeChat Composer Input
+  // ==========================================================================
+
+  getModifiers() {
+    return { ...this.modifiers };
+  }
+
+  toggleModifier(mod) {
+    this.modifiers = toggleTerminalModifier(this.modifiers, mod);
+    this.callbacks.onModifiersChange?.(this.getModifiers());
+    return this.getModifiers();
+  }
+
+  clearModifiers() {
+    if (!hasActiveModifiers(this.modifiers)) return this.getModifiers();
+    this.modifiers = clearTerminalModifiers();
+    this.callbacks.onModifiersChange?.(this.getModifiers());
+    return this.getModifiers();
+  }
+
+  sendSpecialKey(key) {
+    if (this.selectMode) {
+      this.exitSelectMode();
+      if (key === 'esc') {
+        this.clearModifiers();
+        return true;
+      }
+    }
+    const activeMods = this.modifiers;
+    const appCursor = Boolean(this.term?.modes?.applicationCursorKeysMode);
+    const seq = encodeSpecialKey(key, activeMods, appCursor);
+    if (hasActiveModifiers(activeMods)) {
+      this.clearModifiers();
+    }
+    if (!seq) return false;
+    return this._sendInput(seq);
+  }
+
+  sendRawSequence(seq) {
+    if (!seq) return false;
+    return this._sendInput(seq);
+  }
+
+  /**
+   * Sends WeChat-style bottom composer text via bracketed paste (`\x1b[200~...\x1b[201~`)
+   * followed by `\r` after 60ms when `submit` is true (or without `\r` for "仅输入").
+   * Never steals terminal focus or yanks the terminal viewport scroll position.
+   */
+  sendComposerText(text, submit = true) {
+    if (this.selectMode) {
+      this.exitSelectMode();
+    }
+    const raw = typeof text === 'string' ? text : '';
+    if (raw.length > 0) {
+      const clean = sanitizePasteText(raw).replace(/\r\n|\n/g, '\r');
+      if (clean) {
+        this._sendInput(`\x1b[200~${clean}\x1b[201~`);
+      }
+      if (submit) {
+        const timerId = setTimeout(() => {
+          this.composerSubmitTimers = this.composerSubmitTimers.filter((id) => id !== timerId);
+          this._sendInput('\r');
+        }, 60);
+        this.composerSubmitTimers.push(timerId);
+      }
+      return true;
+    }
+    if (submit) {
+      return this._sendInput('\r');
+    }
+    return false;
+  }
+
+  // ==========================================================================
+  // Clipboard & Image Upload (Desktop Ctrl+C/V + Mobile [+图片] + Composer Paste)
+  // ==========================================================================
+
+  getSelectionText() {
+    if (!this.term) return '';
+    const fallback = this.term.getSelection() || '';
+    if (!fallback) return '';
+    const pos = this.term.getSelectionPosition?.();
+    if (!pos) return fallback;
+    return extractUnwrappedSelectionText(this.term.buffer?.active, pos, fallback);
+  }
+
+  async pasteImage(file, { source = 'clipboard', progressSuffix = '', silentSuccess = false } = {}) {
+    if (!file) return { ok: false };
+    const isUpload = source === 'upload';
+    const oversized = file.size > DIRECT_IMAGE_MAX_BYTES;
+
+    this._showFeedbackHud(
+      oversized
+        ? t(isUpload ? 'assistant.optimizingUploadImage' : 'assistant.optimizingPasteImage', {
+            suffix: progressSuffix,
+          })
+        : t(isUpload ? 'assistant.uploadingImage' : 'assistant.pastingImage', {
+            suffix: progressSuffix,
+          }),
+      'info',
+    );
+
+    try {
+      const payload = await prepareImageUploadPayload(file, DIRECT_IMAGE_MAX_BYTES);
+      const res = await pasteAssistantTerminalImage({
+        mimeType: payload.mimeType,
+        dataBase64: payload.dataBase64,
+        filename: payload.filename,
+      });
+      if (!silentSuccess) {
+        if (res?.mode === 'path') {
+          this._showFeedbackHud(
+            t(isUpload ? 'assistant.uploadedImagePath' : 'assistant.pastedImagePath'),
+            'ok',
+          );
+        } else if (payload.compressed) {
+          this._showFeedbackHud(
+            t(isUpload ? 'assistant.compressedUploadImage' : 'assistant.compressedPasteImage'),
+            'ok',
+          );
+        } else {
+          this._showFeedbackHud(
+            t(isUpload ? 'assistant.uploadImageDone' : 'assistant.pasteImageDone'),
+            'ok',
+          );
+        }
+      }
+      return {
+        ok: true,
+        mode: res?.mode || 'clipboard',
+        path: res?.path || '',
+        compressed: payload.compressed,
+      };
+    } catch (err) {
+      const code = err instanceof Error ? err.message : '';
+      if (code === 'IMAGE_TOO_LARGE') {
+        this._showFeedbackHud(t('assistant.imageTooLarge'), 'danger');
+        return { ok: false, error: code };
+      }
+      if (code === 'UNSUPPORTED_IMAGE_FORMAT') {
+        this._showFeedbackHud(t('assistant.imageUnsupported'), 'danger');
+        return { ok: false, error: code };
+      }
+      if (code === 'IMAGE_READ_FAILED') {
+        this._showFeedbackHud(t('assistant.imageReadFailed'), 'danger');
+        return { ok: false, error: code };
+      }
+      if (source === 'clipboard' && isLoopbackHost() && file.size <= DIRECT_IMAGE_MAX_BYTES) {
+        this._sendInput('\x16');
+        if (!silentSuccess) {
+          this._showFeedbackHud(t('assistant.pasteImageDone'), 'ok');
+        }
+        return { ok: true, mode: 'clipboard', compressed: false };
+      }
+      this._showFeedbackHud(
+        t(isUpload ? 'assistant.imageUploadFailed' : 'assistant.imagePasteFailed'),
+        'danger',
+      );
+      return { ok: false, error: err?.message || 'upload_failed' };
+    }
+  }
+
+  async uploadImages(files) {
+    if (this.uploadingImage) return { uploaded: 0, failed: 0 };
+    const list = Array.from(files || []).filter((f) => f && f.size > 0 && isLikelyImageFile(f));
+    if (list.length === 0) {
+      this._showFeedbackHud(t('assistant.selectValidImage'), 'warn');
+      return { uploaded: 0, failed: 0 };
+    }
+
+    this.uploadingImage = true;
+    this.callbacks.onUploadStateChange?.(true);
+    let uploaded = 0;
+    let failed = 0;
+
+    try {
+      if (list.length === 1) {
+        const res = await this.pasteImage(list[0], { source: 'upload' });
+        return res.ok ? { uploaded: 1, failed: 0 } : { uploaded: 0, failed: 1 };
+      }
+
+      for (let i = 0; i < list.length; i += 1) {
+        const res = await this.pasteImage(list[i], {
+          source: 'upload',
+          progressSuffix: ` (${i + 1}/${list.length})`,
+          silentSuccess: true,
+        });
+        if (res.ok) uploaded += 1;
+        else failed += 1;
+        if (i < list.length - 1) {
+          await new Promise((resolve) => setTimeout(resolve, 450));
+        }
+      }
+
+      if (uploaded > 0 && failed === 0) {
+        this._showFeedbackHud(t('assistant.uploadedNImages', { count: uploaded }), 'ok');
+      } else if (uploaded > 0 && failed > 0) {
+        this._showFeedbackHud(
+          t('assistant.uploadedPartialImages', {
+            uploaded,
+            total: list.length,
+            failed,
+          }),
+          'warn',
+        );
+      } else {
+        this._showFeedbackHud(t('assistant.imageUploadFailed'), 'danger');
+      }
+      return { uploaded, failed };
+    } finally {
+      this.uploadingImage = false;
+      this.callbacks.onUploadStateChange?.(false);
+    }
+  }
+
+  // ==========================================================================
+  // Toggle-Only In-Place Touch Selection ("选字") + Teardrop Drag Handles
+  // ==========================================================================
+
+  isSelectMode() {
+    return this.selectMode;
+  }
+
+  _clientPointToBufferCell(clientX, clientY) {
+    if (!this.term || !this.container) return null;
+    const screenEl = this.container.querySelector('.xterm-screen') || this.container;
+    const rect = screenEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const cols = Math.max(1, this.term.cols || 80);
+    const rows = Math.max(1, this.term.rows || 24);
+    const cellW = rect.width / cols;
+    const cellH = rect.height / rows;
+    const col = Math.max(
+      0,
+      Math.min(cols - 1, Math.floor((clientX - rect.left) / Math.max(0.5, cellW))),
+    );
+    const viewportRow = Math.max(
+      0,
+      Math.min(rows - 1, Math.floor((clientY - rect.top) / Math.max(0.5, cellH))),
+    );
+    const buf = this.term.buffer?.active;
+    if (!buf) return null;
+    const row = Math.max(0, Math.min(Math.max(0, buf.length - 1), buf.viewportY + viewportRow));
+    return { row, col };
+  }
+
+  _selectCellRange(anchor, focus) {
+    if (!this.term) return null;
+    const cols = Math.max(1, this.term.cols || 80);
+    const buf = this.term.buffer?.active;
+    if (!buf || buf.length <= 0) return null;
+    const maxRow = Math.max(0, buf.length - 1);
+    const clampRow = (r) => Math.max(0, Math.min(maxRow, Math.floor(r)));
+
+    const raw = computeXtermSelectionRange(
+      { row: clampRow(anchor.row), col: anchor.col },
+      { row: clampRow(focus.row), col: focus.col },
+      cols,
+    );
+    const startLine = buf.getLine(raw.start.row);
+    const endLine = buf.getLine(raw.end.row);
+    const snappedStart = {
+      row: raw.start.row,
+      col: snapColToCharStart(startLine, raw.start.col, cols),
+    };
+    const snappedEnd = {
+      row: raw.end.row,
+      col: snapColToCharEnd(endLine, raw.end.col, cols),
+    };
+    const finalRange = computeXtermSelectionRange(snappedStart, snappedEnd, cols);
+    this.term.select(finalRange.startCol, finalRange.startRow, finalRange.length);
+    return { start: finalRange.start, end: finalRange.end };
+  }
+
+  _selectWordAtCell(row, col) {
+    if (!this.term) return null;
+    const cols = Math.max(1, this.term.cols || 80);
+    const buf = this.term.buffer?.active;
+    if (!buf || buf.length <= 0) return null;
+    const safeRow = Math.max(0, Math.min(buf.length - 1, Math.floor(row)));
+    const bufLine = buf.getLine(safeRow);
+    const bounds = findWordBoundsInBufferLine(bufLine, col, cols);
+    if (!bounds) {
+      const lineBounds = findLogicalLineBounds(buf, safeRow, cols);
+      if (!lineBounds) return null;
+      return this._selectCellRange(lineBounds.start, lineBounds.end);
+    }
+    return this._selectCellRange(
+      { row: safeRow, col: bounds.startCol },
+      { row: safeRow, col: bounds.endCol },
+    );
+  }
+
+  _syncSelectionHud() {
+    if (!this.selectMode || !this.term || !this.container) {
+      this.callbacks.onSelectionHudChange?.({
+        active: false,
+        selectedCount: 0,
+        handles: null,
+      });
+      return;
+    }
+    const selText = this.getSelectionText();
+    const wrapperEl = this.container.parentElement || this.container;
+    const screenEl = this.container.querySelector('.xterm-screen') || this.container;
+    let handles = null;
+    if (this.selectionEndpoints && selText.length > 0) {
+      handles = computeSelectionHandleGeometry({
+        screenRect: screenEl.getBoundingClientRect(),
+        wrapRect: wrapperEl.getBoundingClientRect(),
+        cols: this.term.cols,
+        rows: this.term.rows,
+        viewportY: this.term.buffer?.active?.viewportY ?? 0,
+        endpoints: this.selectionEndpoints,
+      });
+    }
+    this.callbacks.onSelectionHudChange?.({
+      active: true,
+      selectedCount: selText.length,
+      handles,
+    });
+  }
+
+  enterSelectMode() {
+    if (this.selectMode) return;
+    this.clearModifiers();
+    try {
+      this.term?.textarea?.blur();
+    } catch {
+      /* ignore */
+    }
+    this.selectMode = true;
+    this.selectionEndpoints = null;
+    this.handleDragState = null;
+    this.container?.classList.add('is-selecting');
+    this.callbacks.onSelectModeChange?.(true);
+    this._syncSelectionHud();
+    this._syncScrollState();
+  }
+
+  exitSelectMode({ refocus = false } = {}) {
+    if (!this.selectMode) return;
+    this.selectMode = false;
+    this.selectionEndpoints = null;
+    this.handleDragState = null;
+    this.container?.classList.remove('is-selecting');
+    this.term?.clearSelection();
+
+    // Flush any live PTY output buffered while user was selecting text
+    if (this.term && this.pendingPtyChunks.length > 0) {
+      const queued = this.pendingPtyChunks.splice(0);
+      this.pendingPtyBytes = 0;
+      for (const chunk of queued) {
+        this.term.write(chunk);
+      }
+    } else {
+      this.pendingPtyChunks = [];
+      this.pendingPtyBytes = 0;
+    }
+
+    if (this.pendingRefit) {
+      this.pendingRefit = false;
+      this.fit();
+    }
+
+    this.callbacks.onSelectModeChange?.(false);
+    this._syncSelectionHud();
+    this._syncScrollState();
+
+    if (refocus && !isMobileTerminalEnv()) {
+      this.focus();
+    }
+  }
+
+  toggleSelectMode() {
+    if (this.selectMode) this.exitSelectMode();
+    else this.enterSelectMode();
+    return this.selectMode;
+  }
+
+  async copyInPlaceSelection() {
+    const text = this.getSelectionText();
+    if (!text) {
+      this._showFeedbackHud(t('assistant.selectFirstHint'), 'warn');
+      return false;
+    }
+    const ok = await copyToClipboard(text);
+    this._showFeedbackHud(
+      ok ? t('assistant.copiedChars', { count: text.length }) : t('assistant.copyFailed'),
+      ok ? 'ok' : 'danger',
+    );
+    if (ok) {
+      this.exitSelectMode();
+    }
+    return ok;
+  }
+
+  selectCurrentLineInPlace() {
+    if (!this.term) return false;
+    const buf = this.term.buffer?.active;
+    if (!buf) return false;
+    const targetRow = this.selectionEndpoints?.start?.row ?? buf.baseY + buf.cursorY;
+    const bounds = findLogicalLineBounds(buf, targetRow, this.term.cols);
+    if (!bounds) return false;
+    const endpoints = this._selectCellRange(bounds.start, bounds.end);
+    if (!endpoints) return false;
+    this.selectionEndpoints = endpoints;
+    this._syncSelectionHud();
+    return true;
+  }
+
+  dragSelectionHandle(which, clientX, clientY) {
+    if (!this.term || !this.container || !this.selectionEndpoints) return;
+    if (!this.handleDragState) {
+      const fixedEndpoint =
+        which === 'start' ? this.selectionEndpoints.end : this.selectionEndpoints.start;
+      const movingEndpoint =
+        which === 'start' ? this.selectionEndpoints.start : this.selectionEndpoints.end;
+      const screenEl = this.container.querySelector('.xterm-screen') || this.container;
+      const rect = screenEl.getBoundingClientRect();
+      let offsetX = 0;
+      let offsetY = -14;
+      if (rect.width > 0 && rect.height > 0) {
+        const cols = Math.max(1, this.term.cols || 80);
+        const rows = Math.max(1, this.term.rows || 24);
+        const cellW = rect.width / cols;
+        const cellH = rect.height / rows;
+        const vpRow = movingEndpoint.row - (this.term.buffer?.active?.viewportY ?? 0);
+        const targetCenterX = rect.left + (movingEndpoint.col + 0.5) * cellW;
+        const targetCenterY = rect.top + (vpRow + 0.5) * cellH;
+        offsetX = Math.max(-24, Math.min(24, targetCenterX - clientX));
+        offsetY = Math.max(-36, Math.min(12, targetCenterY - clientY));
+      }
+      this.handleDragState = { fixedEndpoint, offsetX, offsetY };
+    }
+
+    const drag = this.handleDragState;
+    const cell = this._clientPointToBufferCell(clientX + drag.offsetX, clientY + drag.offsetY);
+    if (!cell) return;
+    this.lastTouchGestureAt = performance.now();
+    const next = this._selectCellRange(drag.fixedEndpoint, cell);
+    if (next) {
+      this.selectionEndpoints = next;
+      this._syncSelectionHud();
+    }
+  }
+
+  endSelectionHandleDrag() {
+    this.handleDragState = null;
+    this.lastTouchGestureAt = performance.now();
+  }
+
+  // ==========================================================================
+  // Scroll-to-Bottom Tracking & Recovery
+  // ==========================================================================
+
+  _syncScrollState() {
+    const buf = this.term?.buffer?.active;
+    const normalScrolledUp = Boolean(buf && buf.type !== 'alternate' && buf.baseY > 0 && buf.viewportY < buf.baseY);
+    const nextAtBottom = !(normalScrolledUp || this.remoteScrolledUp);
+    let changed = nextAtBottom !== this.isAtBottom;
+    this.isAtBottom = nextAtBottom;
+    if (nextAtBottom && this.hasUnseenOutput) {
+      this.hasUnseenOutput = false;
+      changed = true;
+    }
+    if (changed || this.selectMode) {
+      this.callbacks.onScrollStateChange?.({
+        isAtBottom: this.isAtBottom,
+        hasUnseenOutput: this.hasUnseenOutput,
+        selectMode: this.selectMode,
+      });
+    }
+  }
+
+  _noteRemoteScrollDirection(direction, steps = 1) {
+    const s = Math.max(1, Math.floor(Number(steps) || 1));
+    if (direction === 'up') {
+      this.remoteScrolledUp = true;
+      this.remoteScrollUpDepth = Math.min(240, this.remoteScrollUpDepth + s);
+    } else if (direction === 'down') {
+      this.remoteScrollUpDepth = Math.max(0, this.remoteScrollUpDepth - s);
+      if (this.remoteScrollUpDepth === 0) {
+        this.remoteScrolledUp = false;
+      }
+    }
+    this._syncScrollState();
+  }
+
+  scrollToBottom() {
+    this.cancelMomentumFn?.();
+    for (const id of this.scrollBottomTimers.splice(0)) {
+      clearTimeout(id);
+    }
+    const wasRemoteScrolled = this.remoteScrolledUp || this._shouldUseRemoteScroll();
+    this.remoteScrolledUp = false;
+    this.remoteScrollUpDepth = 0;
+    this.hasUnseenOutput = false;
+    this.isAtBottom = true;
+
+    try {
+      this.term?.scrollToBottom();
+    } catch {
+      /* ignore */
+    }
+
+    if (wasRemoteScrolled && this.term && this.container) {
+      const screenEl = this.container.querySelector('.xterm-screen') || this.container;
+      const rect = screenEl.getBoundingClientRect();
+      const cx = rect.left + rect.width * 0.5;
+      const cy = rect.top + rect.height * 0.5;
+      const mouseMode = this.term.modes?.mouseTrackingMode || 'none';
+      if (mouseMode !== 'none') {
+        this._emitRemoteWheel('down', 12, cx, cy, { trackState: false });
+        const t1 = setTimeout(() => {
+          this.scrollBottomTimers = this.scrollBottomTimers.filter((id) => id !== t1);
+          this._emitRemoteWheel('down', 12, cx, cy, { trackState: false });
+        }, 36);
+        this.scrollBottomTimers.push(t1);
+      } else if (this.term.buffer?.active?.type === 'alternate') {
+        this._sendInput('\x1b[F');
+        this._emitRemoteWheel('down', 12, cx, cy, { trackState: false });
+      }
+    }
+
+    this.callbacks.onScrollStateChange?.({
+      isAtBottom: true,
+      hasUnseenOutput: false,
+      selectMode: this.selectMode,
+    });
+  }
+
+  // ==========================================================================
+  // Internal Input / Output / Paste Interceptors
+  // ==========================================================================
+
+  _writeTermOutput(chunk) {
+    if (!this.term) return;
+    const size = typeof chunk === 'string' ? chunk.length : chunk?.byteLength || 0;
+    if (size <= 0) return;
+
+    if (this.selectMode) {
+      if (this.pendingPtyBytes < MAX_BUFFERED_PTY_BYTES) {
+        this.pendingPtyChunks.push(chunk);
+        this.pendingPtyBytes += size;
+      }
+      return;
+    }
+
+    this.term.write(chunk);
+    if (!this.isAtBottom && !this.hasUnseenOutput) {
+      this.hasUnseenOutput = true;
+      this.callbacks.onScrollStateChange?.({
+        isAtBottom: this.isAtBottom,
+        hasUnseenOutput: true,
+        selectMode: this.selectMode,
+      });
+    }
+  }
+
   _sendPaste(rawText) {
     if (!this.term || typeof rawText !== 'string' || !rawText) return false;
     const payload = formatBracketedPastePayload(
@@ -246,17 +1136,137 @@ export class SiteTerminalController {
     return this._sendInput(payload);
   }
 
-  _attachPasteInterceptors(hostEl, term) {
+  _dispatchKeyboardInput(rawData) {
+    if (!rawData) return;
+    if (hasActiveModifiers(this.modifiers)) {
+      const applied = applyModifiersToData(rawData, this.modifiers);
+      if (applied.consumed) {
+        this.clearModifiers();
+        this._sendInput(applied.data);
+        return;
+      }
+    }
+    if (shouldUseAtomicPaste(rawData)) {
+      this._sendPaste(rawData);
+    } else {
+      this._sendInput(rawData);
+    }
+  }
+
+  _markDomPasteHandled() {
+    this.lastDomPasteSeq += 1;
+    if (this.pasteFallbackTimer !== null) {
+      clearTimeout(this.pasteFallbackTimer);
+      this.pasteFallbackTimer = null;
+    }
+  }
+
+  _scheduleClipboardReadFallback(isPlainCtrlV) {
+    const seqAtKeyDown = this.lastDomPasteSeq;
+    if (this.pasteFallbackTimer !== null) {
+      clearTimeout(this.pasteFallbackTimer);
+    }
+    this.pasteFallbackTimer = setTimeout(() => {
+      this.pasteFallbackTimer = null;
+      if (this.lastDomPasteSeq !== seqAtKeyDown) return;
+      void (async () => {
+        const text = await readClipboardTextSafe();
+        if (this.lastDomPasteSeq !== seqAtKeyDown) return;
+        if (text) {
+          this._sendPaste(text);
+          return;
+        }
+        const imgBlob = await readClipboardImageBlobSafe();
+        if (this.lastDomPasteSeq !== seqAtKeyDown) return;
+        if (imgBlob) {
+          void this.pasteImage(imgBlob, { source: 'clipboard' });
+          return;
+        }
+        if (isPlainCtrlV && isLoopbackHost()) {
+          this._sendInput('\x16');
+        }
+      })();
+    }, 45);
+  }
+
+  _attachPasteAndClipboardController(hostEl, term) {
     let pendingInsertFromPastePrev = null;
+    let pointerSelecting = false;
+    let copyTimer = null;
+
+    const copySelectionNow = (dedupe = false) => {
+      if (!term.hasSelection()) return false;
+      const sel = this.getSelectionText();
+      if (!sel) return false;
+      const now = performance.now();
+      if (dedupe && sel === this.lastCopiedSelection && now - this.lastCopiedAt < 180) {
+        return true;
+      }
+      this.lastCopiedSelection = sel;
+      this.lastCopiedAt = now;
+      void copyToClipboard(sel).then((ok) => {
+        if (ok) this._showFeedbackHud(t('assistant.copied'), 'ok');
+      });
+      return true;
+    };
+
+    const onMouseDown = (ev) => {
+      if (ev.button === 0 && !this.selectMode && performance.now() - this.lastTouchSeenAt > 900) {
+        pointerSelecting = true;
+      }
+    };
+
+    const onWindowMouseUp = () => {
+      if (!pointerSelecting) return;
+      pointerSelecting = false;
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => {
+        copyTimer = null;
+        if (this.selectMode || performance.now() - this.lastTouchSeenAt < 900) return;
+        if (term.hasSelection()) {
+          const sel = this.getSelectionText();
+          if (sel && sel.trim().length > 0) {
+            copySelectionNow(true);
+          }
+          if (!isMobileTerminalEnv()) {
+            this.focus();
+          }
+        }
+      }, 15);
+    };
+
+    const onCaptureCopy = (ev) => {
+      if (!term.hasSelection() || !ev.clipboardData) return;
+      const sel = this.getSelectionText();
+      if (!sel) return;
+      ev.clipboardData.setData('text/plain', sel);
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.lastCopiedSelection = sel;
+      this.lastCopiedAt = performance.now();
+      this._showFeedbackHud(t('assistant.copied'), 'ok');
+    };
 
     const onDomPaste = (ev) => {
       const text = ev.clipboardData?.getData('text/plain') ?? '';
+      const imageFile = !text.trim() ? extractClipboardImageFile(ev.clipboardData) : null;
       ev.preventDefault();
       ev.stopImmediatePropagation();
       ev.stopPropagation();
       pendingInsertFromPastePrev = null;
+      this._markDomPasteHandled();
+
+      if (imageFile) {
+        void this.pasteImage(imageFile, { source: 'clipboard' });
+        return;
+      }
       if (text) {
         this._sendPaste(text);
+        return;
+      }
+      if (performance.now() - this.lastPlainCtrlVAt <= 300 && isLoopbackHost()) {
+        this.lastPlainCtrlVAt = -Infinity;
+        this._sendInput('\x16');
       }
     };
 
@@ -335,30 +1345,165 @@ export class SiteTerminalController {
       }
     };
 
+    hostEl.addEventListener('mousedown', onMouseDown, true);
+    hostEl.addEventListener('copy', onCaptureCopy, true);
     hostEl.addEventListener('paste', onDomPaste, true);
     hostEl.addEventListener('beforeinput', onBeforeInput, true);
     hostEl.addEventListener('input', onInput, true);
+    window.addEventListener('mouseup', onWindowMouseUp, true);
 
     return () => {
+      clearTimeout(copyTimer);
+      clearTimeout(this.pasteFallbackTimer);
+      this.pasteFallbackTimer = null;
+      hostEl.removeEventListener('mousedown', onMouseDown, true);
+      hostEl.removeEventListener('copy', onCaptureCopy, true);
       hostEl.removeEventListener('paste', onDomPaste, true);
       hostEl.removeEventListener('beforeinput', onBeforeInput, true);
       hostEl.removeEventListener('input', onInput, true);
+      window.removeEventListener('mouseup', onWindowMouseUp, true);
+    };
+  }
+
+  _attachTouchSelectionController(hostEl, term) {
+    let dragActive = false;
+    let dragAnchor = null;
+    let dragMoved = false;
+    let startX = 0;
+    let startY = 0;
+    let lastTapAt = 0;
+    let lastTapX = 0;
+    let lastTapY = 0;
+
+    const onTouchStart = (ev) => {
+      this.lastTouchSeenAt = performance.now();
+      dragActive = false;
+      dragAnchor = null;
+      dragMoved = false;
+
+      if (!this.selectMode) return;
+      if (ev.touches.length !== 1) return;
+
+      const touch = ev.touches[0];
+      startX = touch.clientX;
+      startY = touch.clientY;
+      const cell = this._clientPointToBufferCell(startX, startY);
+      if (!cell) return;
+
+      if (ev.cancelable) ev.preventDefault();
+      ev.stopImmediatePropagation();
+
+      dragActive = true;
+      dragAnchor = cell;
+      dragMoved = false;
+      this.lastTouchGestureAt = performance.now();
+
+      try {
+        term.textarea?.blur();
+      } catch {
+        /* ignore */
+      }
+
+      // Tap or double-tap selects the word at the touched cell immediately (showing teardrop
+      // handles), while dragging transitions cleanly to exact character-range selection.
+      const now = performance.now();
+      const isDoubleTap =
+        now - lastTapAt < 380 && Math.hypot(startX - lastTapX, startY - lastTapY) < 28;
+      lastTapAt = now;
+      lastTapX = startX;
+      lastTapY = startY;
+
+      const endpoints = this._selectWordAtCell(cell.row, cell.col);
+      if (endpoints) {
+        if (isDoubleTap) dragAnchor = endpoints.start;
+        this.selectionEndpoints = endpoints;
+        this._syncSelectionHud();
+      }
+    };
+
+    const onTouchMove = (ev) => {
+      this.lastTouchSeenAt = performance.now();
+      if (!dragActive || !dragAnchor) return;
+      if (ev.touches.length !== 1) {
+        dragActive = false;
+        dragAnchor = null;
+        return;
+      }
+      if (ev.cancelable) ev.preventDefault();
+      ev.stopImmediatePropagation();
+
+      const touch = ev.touches[0];
+      if (!dragMoved && Math.hypot(touch.clientX - startX, touch.clientY - startY) < 4) {
+        return;
+      }
+      dragMoved = true;
+      this.lastTouchGestureAt = performance.now();
+      const focusCell = this._clientPointToBufferCell(touch.clientX, touch.clientY);
+      if (!focusCell) return;
+      const endpoints = this._selectCellRange(dragAnchor, focusCell);
+      if (endpoints) {
+        this.selectionEndpoints = endpoints;
+        this._syncSelectionHud();
+      }
+    };
+
+    const onTouchEnd = (ev) => {
+      this.lastTouchSeenAt = performance.now();
+      if (!dragActive) return;
+      if (ev.cancelable) ev.preventDefault();
+      ev.stopImmediatePropagation();
+      this.lastTouchGestureAt = performance.now();
+      if (ev.touches.length === 0) {
+        dragActive = false;
+        dragAnchor = null;
+        dragMoved = false;
+      }
+    };
+
+    const onContextMenu = (ev) => {
+      const now = performance.now();
+      if (this.selectMode || now - this.lastTouchSeenAt < 1200) {
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
+    };
+
+    hostEl.addEventListener('touchstart', onTouchStart, { passive: false, capture: true });
+    hostEl.addEventListener('touchmove', onTouchMove, { passive: false, capture: true });
+    hostEl.addEventListener('touchend', onTouchEnd, { passive: false, capture: true });
+    hostEl.addEventListener('touchcancel', onTouchEnd, { passive: true, capture: true });
+    hostEl.addEventListener('contextmenu', onContextMenu, { capture: true });
+
+    return () => {
+      hostEl.removeEventListener('touchstart', onTouchStart, true);
+      hostEl.removeEventListener('touchmove', onTouchMove, true);
+      hostEl.removeEventListener('touchend', onTouchEnd, true);
+      hostEl.removeEventListener('touchcancel', onTouchEnd, true);
+      hostEl.removeEventListener('contextmenu', onContextMenu, true);
     };
   }
 
   _attachZoomHandlers(hostEl) {
     let lastWheelZoomAt = 0;
-    const onWheelZoom = (ev) => {
-      if (!ev.ctrlKey && !ev.metaKey) return;
-      ev.preventDefault();
-      ev.stopPropagation();
-      const now = performance.now();
-      if (now - lastWheelZoomAt < 45) return;
-      lastWheelZoomAt = now;
-      if (ev.deltaY < 0) {
-        this.setFontSize((prev) => prev + 1, { showHud: true });
-      } else if (ev.deltaY > 0) {
-        this.setFontSize((prev) => prev - 1, { showHud: true });
+    const onWheel = (ev) => {
+      if (ev.ctrlKey || ev.metaKey) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const now = performance.now();
+        if (now - lastWheelZoomAt < 45) return;
+        lastWheelZoomAt = now;
+        if (ev.deltaY < 0) {
+          this.setFontSize((prev) => prev + 1, { showHud: true });
+        } else if (ev.deltaY > 0) {
+          this.setFontSize((prev) => prev - 1, { showHud: true });
+        }
+        return;
+      }
+      // Track desktop mouse-wheel scrolling in alt-screen / tmux mouse mode for ↓ button visibility
+      if (this._shouldUseRemoteScroll() && Math.abs(ev.deltaY) >= 4) {
+        const dir = ev.deltaY < 0 ? 'up' : 'down';
+        const steps = Math.max(1, Math.min(5, Math.round(Math.abs(ev.deltaY) / 40)));
+        this._noteRemoteScrollDirection(dir, steps);
       }
     };
 
@@ -443,7 +1588,7 @@ export class SiteTerminalController {
       if (ev.cancelable) ev.preventDefault();
     };
 
-    hostEl.addEventListener('wheel', onWheelZoom, { passive: false, capture: true });
+    hostEl.addEventListener('wheel', onWheel, { passive: false, capture: true });
     hostEl.addEventListener('touchstart', onPinchStart, { passive: false, capture: true });
     hostEl.addEventListener('touchmove', onPinchMove, { passive: false, capture: true });
     hostEl.addEventListener('touchend', onPinchEnd, { passive: true, capture: true });
@@ -452,7 +1597,7 @@ export class SiteTerminalController {
     hostEl.addEventListener('gesturechange', onGestureBlock, { passive: false });
 
     return () => {
-      hostEl.removeEventListener('wheel', onWheelZoom, true);
+      hostEl.removeEventListener('wheel', onWheel, true);
       hostEl.removeEventListener('touchstart', onPinchStart, true);
       hostEl.removeEventListener('touchmove', onPinchMove, true);
       hostEl.removeEventListener('touchend', onPinchEnd, true);
@@ -469,7 +1614,7 @@ export class SiteTerminalController {
     return mouseMode !== 'none' || isAlt;
   }
 
-  _emitRemoteWheel(direction, steps, clientX, clientY) {
+  _emitRemoteWheel(direction, steps, clientX, clientY, { trackState = true } = {}) {
     if (!this.term || !this.container || steps <= 0) return false;
     const screenEl = this.container.querySelector('.xterm-screen') || this.container;
     const screenRect = screenEl.getBoundingClientRect();
@@ -498,7 +1643,11 @@ export class SiteTerminalController {
       steps,
     });
     if (!seq) return false;
-    return this._sendInput(seq);
+    const sent = this._sendInput(seq);
+    if (sent && trackState) {
+      this._noteRemoteScrollDirection(direction, steps);
+    }
+    return sent;
   }
 
   _attachTouchScrollController(hostEl, term) {
@@ -510,10 +1659,10 @@ export class SiteTerminalController {
     let touchLastY = null;
     let touchLastMoveAt = 0;
     let touchVelocityY = 0;
-    let touchAxis = 'none'; // 'none' | 'x' | 'y'
+    let touchAxis = 'none';
     let touchAccumPx = 0;
     let touchLocalAccumPx = 0;
-    let lastTouchScrollMode = 'none'; // 'none' | 'local' | 'remote'
+    let lastTouchScrollMode = 'none';
 
     const getCellHeightPx = () => {
       const screenEl = hostEl.querySelector('.xterm-screen') || hostEl;
@@ -538,6 +1687,7 @@ export class SiteTerminalController {
         remoteMomentumTimer = null;
       }
     };
+    this.cancelMomentumFn = cancelAllMomentum;
 
     const flushRemoteWheel = () => {
       if (remoteWheelFlushTimer !== null) {
@@ -589,7 +1739,7 @@ export class SiteTerminalController {
       let prevTime = performance.now();
       let accumPx = 0;
       const step = (now) => {
-        if (disposed || !hostEl.isConnected) {
+        if (disposed || !hostEl.isConnected || this.selectMode) {
           vertMomentumRafId = null;
           return;
         }
@@ -605,6 +1755,7 @@ export class SiteTerminalController {
             const prevY = buf.viewportY;
             const nextY = Math.max(0, Math.min(buf.baseY, prevY - lineSteps));
             term.scrollToLine(nextY);
+            this._syncScrollState();
             if (nextY === prevY) {
               vertMomentumRafId = null;
               return;
@@ -634,7 +1785,7 @@ export class SiteTerminalController {
       const pulses = speed > 1.35 ? [4, 2, 1] : speed > 0.7 ? [2, 1] : [1];
       let idx = 0;
       const tick = () => {
-        if (disposed || idx >= pulses.length || !this._shouldUseRemoteScroll()) {
+        if (disposed || this.selectMode || idx >= pulses.length || !this._shouldUseRemoteScroll()) {
           remoteMomentumTimer = null;
           return;
         }
@@ -656,7 +1807,7 @@ export class SiteTerminalController {
       this.taWasFocusedAtTouchStart = Boolean(curTa && document.activeElement === curTa);
       this._updateMaxViewportHeight();
 
-      if (ev.touches.length !== 1) {
+      if (this.selectMode || ev.touches.length !== 1) {
         touchStartX = null;
         touchStartY = null;
         touchLastX = null;
@@ -685,6 +1836,7 @@ export class SiteTerminalController {
 
     const onTouchMove = (ev) => {
       if (
+        this.selectMode ||
         ev.touches.length !== 1 ||
         touchStartX === null ||
         touchStartY === null ||
@@ -700,8 +1852,6 @@ export class SiteTerminalController {
         const totalDx = touch.clientX - touchStartX;
         const totalDy = touch.clientY - touchStartY;
         if (Math.hypot(totalDx, totalDy) < TOUCH_LOCK_THRESHOLD_PX) {
-          // Block xterm.js bubble listener before axis lock, but do NOT call preventDefault()
-          // so gentle thumb wobble during a normal tap still triggers native click / keyboard!
           ev.stopPropagation();
           return;
         }
@@ -727,7 +1877,6 @@ export class SiteTerminalController {
         return;
       }
 
-      // touchAxis === 'y': apply full initial delta on lock so there is zero deadzone lag
       const dy = justLocked ? touch.clientY - touchStartY : touch.clientY - touchLastY;
       const dt = Math.max(1, now - (justLocked ? touchStartAt : touchLastMoveAt));
       touchLastX = touch.clientX;
@@ -741,7 +1890,6 @@ export class SiteTerminalController {
       const instVelY = dy / dt;
       touchVelocityY = justLocked ? instVelY : touchVelocityY * 0.35 + instVelY * 0.65;
 
-      // Remote wheel path (tmux mouse on / agy alt-screen SGR wheel / alt-screen arrow fallback)
       if (this._shouldUseRemoteScroll()) {
         lastTouchScrollMode = 'remote';
         if (touchAccumPx * dy < 0) touchAccumPx = 0;
@@ -754,7 +1902,6 @@ export class SiteTerminalController {
         return;
       }
 
-      // Local normal-buffer scrollback path (works on both xterm.js 6 ScrollableElement & 5.x viewport)
       const buf = term.buffer?.active;
       if (buf && buf.baseY > 0) {
         lastTouchScrollMode = 'local';
@@ -766,6 +1913,7 @@ export class SiteTerminalController {
           touchLocalAccumPx -= lineSteps * cellH;
           const nextY = Math.max(0, Math.min(buf.baseY, buf.viewportY - lineSteps));
           term.scrollToLine(nextY);
+          this._syncScrollState();
         }
         return;
       }
@@ -816,6 +1964,9 @@ export class SiteTerminalController {
     return () => {
       disposed = true;
       cancelAllMomentum();
+      if (this.cancelMomentumFn === cancelAllMomentum) {
+        this.cancelMomentumFn = null;
+      }
       if (remoteWheelFlushTimer !== null) {
         clearTimeout(remoteWheelFlushTimer);
         remoteWheelFlushTimer = null;
@@ -828,8 +1979,68 @@ export class SiteTerminalController {
     };
   }
 
+  _syncTextareaMobileLock() {
+    const ta = this.term?.textarea;
+    if (!ta) return;
+    if (isMobileTerminalEnv()) {
+      ta.setAttribute('inputmode', 'none');
+      ta.readOnly = true;
+      ta.tabIndex = -1;
+      ta.setAttribute('aria-hidden', 'true');
+      if (document.activeElement === ta) {
+        try {
+          ta.blur();
+        } catch {
+          /* ignore */
+        }
+      }
+    } else {
+      ta.removeAttribute('inputmode');
+      ta.readOnly = false;
+      ta.tabIndex = 0;
+      ta.removeAttribute('aria-hidden');
+    }
+  }
+
   _attachClickFocusHandler(hostEl, term) {
+    this._syncTextareaMobileLock();
+
+    const ta = term.textarea;
+    const onTextareaFocus = () => {
+      if (!isMobileTerminalEnv()) return;
+      this._syncTextareaMobileLock();
+      try {
+        ta?.blur();
+      } catch {
+        /* ignore */
+      }
+    };
+    ta?.addEventListener('focus', onTextareaFocus);
+
+    // On mobile/touch devices with the WeChat bottom composer, stop synthetic `mousedown`
+    // in capture phase BEFORE xterm.js's bubble listener on `.xterm-screen` runs
+    // `e.preventDefault(); this.focus()`, which would steal focus into `.xterm-helper-textarea`.
+    const onMouseDownCapture = (ev) => {
+      if (!isMobileTerminalEnv()) return;
+      ev.stopPropagation();
+      this._syncTextareaMobileLock();
+    };
+    hostEl.addEventListener('mousedown', onMouseDownCapture, true);
+
+    const onViewportSync = () => {
+      this._syncTextareaMobileLock();
+    };
+    window.addEventListener('resize', onViewportSync);
+    window.addEventListener('orientationchange', onViewportSync);
+
     const onClick = () => {
+      if (this.selectMode) return;
+      // On mobile/touch devices the WeChat-style bottom composer owns keyboard input, so tapping
+      // the terminal canvas NEVER pops up xterm's hidden textarea or fights the composer.
+      if (isMobileTerminalEnv()) {
+        this._syncTextareaMobileLock();
+        return;
+      }
       const now = performance.now();
       if (now - this.lastTouchGestureAt < 260) {
         return;
@@ -837,39 +2048,17 @@ export class SiteTerminalController {
       if (term.hasSelection?.()) {
         return;
       }
-      const ta = term.textarea;
-      const wasAlreadyFocused = this.taWasFocusedAtTouchStart;
-      this.taWasFocusedAtTouchStart = false;
-      const isTouchInteraction =
-        isMobileEnvironment() || (this.lastTouchSeenAt > 0 && now - this.lastTouchSeenAt < 10_000);
-
-      if (ta) {
-        const kbLikelyOpen = this._isKeyboardLikelyOpen();
-        if (isTouchInteraction && wasAlreadyFocused && document.activeElement === ta) {
-          // Android Chrome: Back dismisses soft keyboard while keeping textarea focused.
-          // Force blur->focus ONLY when keyboard is closed so an already-open keyboard never flickers.
-          if (!kbLikelyOpen) {
-            ta.blur();
-            try {
-              ta.focus({ preventScroll: true });
-            } catch {
-              term.focus();
-            }
-          }
-        } else if (document.activeElement !== ta) {
-          try {
-            ta.focus({ preventScroll: true });
-          } catch {
-            term.focus();
-          }
-        }
-      } else {
-        term.focus();
-      }
+      this.focus();
     };
 
     hostEl.addEventListener('click', onClick);
-    return () => hostEl.removeEventListener('click', onClick);
+    return () => {
+      ta?.removeEventListener('focus', onTextareaFocus);
+      hostEl.removeEventListener('mousedown', onMouseDownCapture, true);
+      window.removeEventListener('resize', onViewportSync);
+      window.removeEventListener('orientationchange', onViewportSync);
+      hostEl.removeEventListener('click', onClick);
+    };
   }
 
   _attachWakeListeners() {
@@ -965,20 +2154,24 @@ export class SiteTerminalController {
 
     this.container = el;
     el.innerHTML = '';
-    this.fontSize = readStoredFontSize(isMobileEnvironment());
+    this.fontSize = readStoredTerminalFontSize(isMobileTerminalEnv());
+    this.themeMode = readStoredTerminalTheme();
     this._updateMaxViewportHeight();
 
     this.term = new TerminalCtor({
       fontFamily: TERMINAL_FONT_FAMILY,
       fontSize: this.fontSize,
-      lineHeight: 1.24,
+      lineHeight: 1.22,
+      fontWeight: '400',
+      fontWeightBold: '600',
       letterSpacing: 0,
       cursorBlink: true,
       cursorStyle: 'block',
+      cursorWidth: 2,
       scrollback: 5000,
       macOptionIsMeta: true,
       convertEol: false,
-      theme: TERMINAL_THEME,
+      theme: getTerminalTheme(this.themeMode),
     });
 
     if (typeof FitAddonCtor === 'function') {
@@ -986,8 +2179,19 @@ export class SiteTerminalController {
       this.term.loadAddon(this.fitAddon);
     }
 
-    // Terminal-only font zoom (Ctrl/Meta +/-/0) + browser copy/paste on Ctrl+Shift+C / Ctrl+Shift+V
+    // Terminal-only font zoom (Ctrl/Cmd +/-/0) + Kitty Ctrl+C copy-when-selected + Ctrl+V text/image paste
     this.term.attachCustomKeyEventHandler((ev) => {
+      // Allow browser native Alt+1..9 tab switching
+      if (
+        ev.altKey &&
+        !ev.ctrlKey &&
+        !ev.metaKey &&
+        !ev.shiftKey &&
+        (/^[1-9]$/.test(ev.key) || /^Digit[1-9]$/.test(ev.code))
+      ) {
+        return false;
+      }
+
       if (ev.type === 'keydown' && (ev.ctrlKey || ev.metaKey) && !ev.altKey) {
         if (
           ev.key === '+' ||
@@ -1015,45 +2219,82 @@ export class SiteTerminalController {
         ) {
           ev.preventDefault();
           ev.stopPropagation();
-          this.setFontSize(getDefaultTerminalFontSize(isMobileEnvironment()), { showHud: true });
+          this.setFontSize(getDefaultTerminalFontSize(isMobileTerminalEnv()), { showHud: true });
           return false;
         }
       }
-      if (ev.type === 'keydown' && ev.ctrlKey && ev.shiftKey) {
+
+      if ((ev.ctrlKey || ev.metaKey) && !ev.altKey) {
         const key = (ev.key || '').toLowerCase();
-        if (key === 'c' && this.term.hasSelection()) {
-          const sel = this.term.getSelection();
-          if (sel && navigator.clipboard?.writeText) {
-            navigator.clipboard.writeText(sel).catch(() => {});
+        if (ev.type === 'keypress') {
+          if (key === 'v' || (key === 'c' && (ev.shiftKey || ev.metaKey || this.term.hasSelection()))) {
+            return false;
           }
-          return false;
+          return true;
         }
-        if (key === 'v') {
-          return false;
+        if (ev.type === 'keydown') {
+          // Copy: Ctrl+C (when selection exists), Ctrl+Shift+C, Cmd+C
+          if (key === 'c') {
+            if (this.term.hasSelection()) {
+              ev.preventDefault();
+              ev.stopPropagation();
+              const sel = this.getSelectionText();
+              if (sel) {
+                this.lastCopiedSelection = sel;
+                this.lastCopiedAt = performance.now();
+                void copyToClipboard(sel).then((ok) => {
+                  if (ok) this._showFeedbackHud(t('assistant.copied'), 'ok');
+                });
+              }
+              if (!ev.shiftKey && !ev.metaKey) {
+                // Clear selection so a second plain Ctrl+C sends SIGINT (\x03) cleanly
+                this.term.clearSelection();
+              }
+              return false;
+            }
+            if (ev.shiftKey || ev.metaKey) {
+              return false;
+            }
+            return true;
+          }
+
+          // Paste: Ctrl+V, Ctrl+Shift+V, Cmd+V (text OR image via pasteAssistantTerminalImage)
+          if (key === 'v') {
+            if (this.term.hasSelection()) {
+              this.term.clearSelection();
+            }
+            const isPlainCtrlV = ev.ctrlKey && !ev.shiftKey && !ev.metaKey;
+            this.lastPlainCtrlVAt = isPlainCtrlV ? performance.now() : -Infinity;
+            this._scheduleClipboardReadFallback(isPlainCtrlV);
+            return false;
+          }
         }
       }
+
       return true;
     });
 
     this.term.open(el);
 
     // Order matters in capture phase:
-    // 1) Paste interceptors run before xterm.js helper textarea listeners
-    // 2) Two-finger pinch zoom runs before single-finger touch scroll
-    // 3) Single-finger touch scroll runs before xterm.js bubble listeners
+    // 1) Paste & clipboard interceptors run before xterm helper textarea listeners
+    // 2) Two-finger pinch zoom runs before single-finger touch selection & scroll
+    // 3) Toggle-only in-place touch selection runs before touch scroll when selectMode === true
+    // 4) Single-finger touch scroll runs before xterm bubble listeners when selectMode === false
     this.cleanupFns.push(
-      this._attachPasteInterceptors(el, this.term),
+      this._attachPasteAndClipboardController(el, this.term),
       this._attachZoomHandlers(el),
+      this._attachTouchSelectionController(el, this.term),
       this._attachTouchScrollController(el, this.term),
       this._attachClickFocusHandler(el, this.term),
       this._attachWakeListeners(),
     );
 
     this.dataDisposable = this.term.onData((data) => {
-      if (shouldUseAtomicPaste(data)) {
-        this._sendPaste(data);
+      if (data.startsWith('\x1b[200~') && data.endsWith('\x1b[201~')) {
+        this._sendPaste(data.slice(6, -6));
       } else {
-        this._sendInput(data);
+        this._dispatchKeyboardInput(data);
       }
     });
 
@@ -1066,14 +2307,45 @@ export class SiteTerminalController {
       this._sendResize(cols, rows);
     });
 
+    this.scrollDisposable = this.term.onScroll(() => {
+      this._syncScrollState();
+      if (this.selectMode) {
+        this._syncSelectionHud();
+      }
+    });
+
+    this.selectionDisposable = this.term.onSelectionChange(() => {
+      // Guard against accidental touch-synthesized selections when selectMode is OFF
+      if (
+        !this.selectMode &&
+        performance.now() - this.lastTouchSeenAt < 900 &&
+        this.term.hasSelection()
+      ) {
+        this.term.clearSelection();
+        return;
+      }
+      if (this.selectMode) {
+        this._syncSelectionHud();
+      }
+    });
+
     if (typeof ResizeObserver !== 'undefined') {
       this.ro = new ResizeObserver(() => {
         clearTimeout(this.fitTimer);
-        this.fitTimer = setTimeout(() => this.fit(), 60);
+        this.fitTimer = setTimeout(() => {
+          if (this.selectMode) {
+            this.pendingRefit = true;
+            this._syncSelectionHud();
+            return;
+          }
+          this.fit();
+        }, 60);
       });
       this.ro.observe(el);
     }
 
+    this.callbacks.onFontSizeChange?.(this.fontSize);
+    this.callbacks.onThemeChange?.(this.themeMode);
     this.fit();
     return true;
   }
@@ -1114,6 +2386,12 @@ export class SiteTerminalController {
 
   fit() {
     if (!this.term || !this.container) return false;
+    this._syncTextareaMobileLock();
+    if (this.selectMode) {
+      this.pendingRefit = true;
+      this._syncSelectionHud();
+      return false;
+    }
     const rect = this.container.getBoundingClientRect();
     if (rect.width < 40 || rect.height < 40) return false;
     try {
@@ -1123,6 +2401,7 @@ export class SiteTerminalController {
       const { cols, rows } = this.getDimensions();
       this.callbacks.onResize?.(cols, rows);
       this._sendResize(cols, rows);
+      this._syncScrollState();
       return true;
     } catch {
       return false;
@@ -1131,6 +2410,10 @@ export class SiteTerminalController {
 
   focus() {
     if (!this.term) return;
+    if (isMobileTerminalEnv()) {
+      this._syncTextareaMobileLock();
+      return;
+    }
     const ta = this.term.textarea;
     try {
       if (ta) {
@@ -1165,6 +2448,13 @@ export class SiteTerminalController {
     }
 
     if (reset) {
+      if (this.selectMode) {
+        this.exitSelectMode();
+      }
+      this.remoteScrolledUp = false;
+      this.remoteScrollUpDepth = 0;
+      this.hasUnseenOutput = false;
+      this.isAtBottom = true;
       try {
         this.term.reset();
       } catch {
@@ -1219,7 +2509,7 @@ export class SiteTerminalController {
       const payload = ev.data;
       if (payload instanceof ArrayBuffer) {
         if (payload.byteLength > 0) {
-          this.term.write(new Uint8Array(payload));
+          this._writeTermOutput(new Uint8Array(payload));
         }
         return;
       }
@@ -1228,7 +2518,7 @@ export class SiteTerminalController {
           .arrayBuffer()
           .then((buf) => {
             if (this.ws === socket && this.term && buf.byteLength > 0) {
-              this.term.write(new Uint8Array(buf));
+              this._writeTermOutput(new Uint8Array(buf));
             }
           })
           .catch(() => {});
@@ -1239,8 +2529,7 @@ export class SiteTerminalController {
         try {
           parsed = JSON.parse(payload);
         } catch {
-          // Non-JSON text fallback: write directly to terminal
-          this.term.write(payload);
+          this._writeTermOutput(payload);
           return;
         }
         if (parsed && typeof parsed === 'object') {
@@ -1252,7 +2541,7 @@ export class SiteTerminalController {
           } else if (parsed.type === 'error' && (parsed.message || parsed.error)) {
             this.callbacks.onError?.(parsed.message || parsed.error);
           } else if (parsed.type === 'output' && typeof parsed.data === 'string') {
-            this.term.write(parsed.data);
+            this._writeTermOutput(parsed.data);
           }
         }
       }
@@ -1260,7 +2549,6 @@ export class SiteTerminalController {
 
     socket.addEventListener('error', () => {
       if (this.ws !== socket) return;
-      // Close event handles reconnect scheduling cleanly
     });
 
     socket.addEventListener('close', (ev) => {
@@ -1307,8 +2595,20 @@ export class SiteTerminalController {
     this.shouldStayConnected = false;
     clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
+    for (const id of this.composerSubmitTimers.splice(0)) clearTimeout(id);
+    for (const id of this.scrollBottomTimers.splice(0)) clearTimeout(id);
     this._clearSocketWatchers();
     this.pendingTextQueue = [];
+    if (this.selectMode) {
+      this.selectMode = false;
+      this.selectionEndpoints = null;
+      this.handleDragState = null;
+      this.pendingPtyChunks = [];
+      this.pendingPtyBytes = 0;
+      this.container?.classList.remove('is-selecting');
+      this.callbacks.onSelectModeChange?.(false);
+      this._syncSelectionHud();
+    }
     this._closeSocketSilently();
     this._setStatus('idle');
   }
@@ -1323,14 +2623,14 @@ export class SiteTerminalController {
     if (typeof str !== 'string' || !str) return false;
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       const ok = this._sendInput(str);
-      this.focus();
+      if (!isMobileTerminalEnv()) this.focus();
       return ok;
     }
     this.pendingTextQueue.push(str);
     if (!this.ws || this.ws.readyState === WebSocket.CLOSED) {
       this.connect({ reset: false });
     }
-    this.focus();
+    if (!isMobileTerminalEnv()) this.focus();
     return true;
   }
 
@@ -1343,9 +2643,13 @@ export class SiteTerminalController {
     clearTimeout(this.fitTimer);
     clearTimeout(this.fontResizeTimer);
     clearTimeout(this.pinchHudTimer);
+    clearTimeout(this.feedbackHudTimer);
+    clearTimeout(this.pasteFallbackTimer);
     this.fitTimer = null;
     this.fontResizeTimer = null;
     this.pinchHudTimer = null;
+    this.feedbackHudTimer = null;
+    this.pasteFallbackTimer = null;
 
     if (this.pinchHudEl) {
       try {
@@ -1354,6 +2658,14 @@ export class SiteTerminalController {
         /* ignore */
       }
       this.pinchHudEl = null;
+    }
+    if (this.feedbackHudEl) {
+      try {
+        this.feedbackHudEl.remove();
+      } catch {
+        /* ignore */
+      }
+      this.feedbackHudEl = null;
     }
 
     for (const fn of this.cleanupFns.splice(0)) {
@@ -1371,9 +2683,13 @@ export class SiteTerminalController {
     this.dataDisposable?.dispose?.();
     this.binaryDisposable?.dispose?.();
     this.resizeDisposable?.dispose?.();
+    this.scrollDisposable?.dispose?.();
+    this.selectionDisposable?.dispose?.();
     this.dataDisposable = null;
     this.binaryDisposable = null;
     this.resizeDisposable = null;
+    this.scrollDisposable = null;
+    this.selectionDisposable = null;
     if (this.term) {
       try {
         this.term.dispose();
