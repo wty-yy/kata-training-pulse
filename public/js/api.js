@@ -443,7 +443,21 @@ export const api = {
         ...(Number.isFinite(rows) ? { rows } : {}),
       },
     }),
+
+  pasteAssistantTerminalImage: ({ mimeType, dataBase64, filename = '' } = {}) =>
+    pasteAssistantTerminalImage({ mimeType, dataBase64, filename }),
 };
+
+export async function pasteAssistantTerminalImage({ mimeType, dataBase64, filename = '' } = {}) {
+  return requestJson('/api/assistant/terminal/paste-image', {
+    method: 'POST',
+    body: {
+      mimeType,
+      dataBase64,
+      filename,
+    },
+  });
+}
 
 // ============================================================================
 // SSE Real-Time Event Stream

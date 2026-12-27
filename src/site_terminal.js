@@ -2,12 +2,15 @@
 // Zero npm dependencies: pure RFC 6455 WebSocket implementation + persistent local tmux session
 // (`trainmon_site_ai`) bridged per client via `src/pty_bridge.py`.
 
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile as nodeExecFile, execFileSync, spawn as nodeSpawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(nodeExecFile);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -20,6 +23,183 @@ const CONV_ARG_RE = /(?:--conversation|--resume|-r)(?:=|\s+)([0-9a-fA-F]{8}-[0-9
 const MAX_WS_FRAME_BYTES = 4 * 1024 * 1024;
 const PTY_COALESCE_INTERVAL_MS = 16;
 const PTY_COALESCE_MAX_BYTES = 16384;
+
+export const MAX_PASTE_IMAGE_BYTES = 24 * 1024 * 1024;
+export const XCLIP_SAFE_MAX_BYTES = 3 * 1024 * 1024;
+export const DEFAULT_PASTE_TMP_DIR = '/tmp/tp-paste';
+
+const PASTE_TEMP_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const PASTE_FILE_RE = /^img-\d+-[0-9a-f]+\.[a-z0-9]+$/i;
+const ALLOWED_IMAGE_MIME_TO_EXT = Object.freeze({
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'image/bmp': 'bmp',
+});
+
+function createHttpError(statusCode, message) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  return err;
+}
+
+/**
+ * Validate and normalize an image MIME type for terminal image paste.
+ * Accepts image/png, image/jpeg, image/jpg (-> image/jpeg), image/webp, image/gif, image/bmp.
+ */
+export function normalizeImageMimeType(mimeType) {
+  const raw = typeof mimeType === 'string' ? mimeType.trim().toLowerCase() : '';
+  const normalized = raw === 'image/jpg' ? 'image/jpeg' : raw;
+  const ext = ALLOWED_IMAGE_MIME_TO_EXT[normalized];
+  if (!ext) {
+    throw createHttpError(
+      400,
+      `Unsupported image MIME type: ${raw || '(empty)'}. Allowed: image/png, image/jpeg, image/webp, image/gif, image/bmp`,
+    );
+  }
+  return { mimeType: normalized, ext };
+}
+
+function runExecFile(execFileImpl, file, args, options = {}) {
+  if (!execFileImpl || execFileImpl === nodeExecFile) {
+    return execFileAsync(file, args, options);
+  }
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finishResolve = (val) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    const finishReject = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+    try {
+      const ret = execFileImpl(file, args, options, (err, stdout, stderr) => {
+        if (err) finishReject(err);
+        else finishResolve({ stdout, stderr });
+      });
+      if (ret && typeof ret.then === 'function') {
+        ret.then(finishResolve, finishReject);
+      }
+    } catch (err) {
+      finishReject(err);
+    }
+  });
+}
+
+function runTmuxWithStdin(spawnImpl, args, stdinText, timeoutMs = 8000) {
+  return new Promise((resolve, reject) => {
+    let child;
+    try {
+      child = spawnImpl('tmux', args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    } catch (err) {
+      reject(err);
+      return;
+    }
+
+    let stderr = '';
+    let settled = false;
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) reject(err);
+      else resolve();
+    };
+
+    const timer = setTimeout(() => {
+      try {
+        child.kill?.('SIGKILL');
+      } catch {
+        // ignore
+      }
+      finish(new Error(`tmux ${args[0] || 'command'} timed out`));
+    }, timeoutMs);
+
+    child.stderr?.on('data', (chunk) => {
+      stderr += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
+    });
+    child.on('error', (err) => finish(err));
+    child.on('close', (code) => {
+      if (code === 0) {
+        finish(null);
+      } else {
+        finish(new Error(stderr.trim() || `tmux ${args[0] || 'command'} exited with code ${code}`));
+      }
+    });
+
+    child.stdin?.on('error', () => {
+      // Ignore EPIPE if tmux exits before consuming all stdin; close handler reports the exit code
+    });
+    child.stdin?.write(stdinText, 'utf8');
+    child.stdin?.end();
+  });
+}
+
+function probeXclipTargets(spawnImpl, expectedMime, { timeoutMs = 600, env } = {}) {
+  return new Promise((resolve) => {
+    try {
+      const child = spawnImpl('xclip', ['-selection', 'clipboard', '-o', '-t', 'TARGETS'], {
+        stdio: ['ignore', 'pipe', 'ignore'],
+        env,
+      });
+      let out = '';
+      let settled = false;
+      const finish = (ok) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(ok);
+      };
+      const timer = setTimeout(() => {
+        try {
+          child.kill?.('SIGKILL');
+        } catch {
+          // ignore
+        }
+        finish(false);
+      }, timeoutMs);
+
+      child.stdout?.on('data', (chunk) => {
+        out += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
+      });
+      child.on('error', () => finish(false));
+      child.on('close', (code) => {
+        const tokens = out.split(/[\r\n\s]+/).map((s) => s.trim()).filter(Boolean);
+        finish(code === 0 && (tokens.includes(expectedMime) || out.includes(expectedMime)));
+      });
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+async function pruneOldPasteFiles(dir, { nowMs = Date.now(), maxAgeMs = PASTE_TEMP_MAX_AGE_MS } = {}) {
+  try {
+    const entries = await fs.promises.readdir(dir);
+    const cutoff = nowMs - maxAgeMs;
+    await Promise.all(
+      entries.map(async (name) => {
+        if (!PASTE_FILE_RE.test(name)) return;
+        const full = path.join(dir, name);
+        try {
+          const st = await fs.promises.lstat(full);
+          if (st.isFile() && st.mtimeMs < cutoff) {
+            await fs.promises.unlink(full);
+          }
+        } catch {
+          // ignore transient races / permission errors
+        }
+      }),
+    );
+  } catch {
+    // best-effort pruning must never fail pasteImage
+  }
+}
 
 /**
  * Coalesce rapid PTY output chunks into fewer WebSocket binary frames
@@ -467,12 +647,22 @@ function detectConvIdFromPid(rootPid) {
  * @param {string} [opts.sessionName='trainmon_site_ai']
  * @param {Function} [opts.getSavedConversationId]
  * @param {Function} [opts.onConversationIdDetected]
+ * @param {Function} [opts.execFile] - Optional injectable execFile for pasteImage testing
+ * @param {Function} [opts.spawn] - Optional injectable spawn for pasteImage testing
+ * @param {string} [opts.tmpDir] - Optional temp directory for pasted images
+ * @param {string|null} [opts.display] - Optional X11 DISPLAY override for pasteImage testing
+ * @param {Function} [opts.killProcessGroup] - Optional process-group killer override for testing
  */
 export function createSiteTerminal({
   workspaceDir = process.cwd(),
   sessionName = process.env.TRAINING_PULSE_TMUX_SESSION || 'trainmon_site_ai',
   getSavedConversationId = null,
   onConversationIdDetected = null,
+  execFile: defaultExecFile = nodeExecFile,
+  spawn: defaultSpawn = nodeSpawn,
+  tmpDir: defaultTmpDir = DEFAULT_PASTE_TMP_DIR,
+  display: defaultDisplay = undefined,
+  killProcessGroup: defaultKillProcessGroup = null,
 } = {}) {
   const resolvedWorkspace = path.resolve(String(workspaceDir || process.cwd()));
   const cleanSession = String(sessionName || 'trainmon_site_ai').replace(/[^a-zA-Z0-9_-]/g, '') || 'trainmon_site_ai';
@@ -484,6 +674,37 @@ export function createSiteTerminal({
   let lastDetectedConvId = null;
   let lastLockedElsewhere = false;
   let cleanedLegacyDefault = false;
+  let lastXclipPgid = null;
+  let lastXclipKillFn = null;
+
+  const defaultKillPg = (pgid, signal = 'SIGTERM') => {
+    process.kill(-pgid, signal);
+  };
+
+  const onProcessExit = () => {
+    terminateTrackedXclip();
+  };
+
+  function trackXclipPgid(pgid, killFn) {
+    lastXclipPgid = pgid;
+    lastXclipKillFn = killFn;
+    process.removeListener('exit', onProcessExit);
+    process.once('exit', onProcessExit);
+  }
+
+  function terminateTrackedXclip(overrideKillFn = null) {
+    process.removeListener('exit', onProcessExit);
+    if (lastXclipPgid === null) return;
+    const pgid = lastXclipPgid;
+    const killFn = overrideKillFn || lastXclipKillFn || defaultKillProcessGroup || defaultKillPg;
+    lastXclipPgid = null;
+    lastXclipKillFn = null;
+    try {
+      killFn(pgid, 'SIGTERM');
+    } catch {
+      // Already exited when another clipboard owner replaced it
+    }
+  }
 
   function runTmuxSync(args, { allowError = false, withEmptyConfig = false, useDefaultServer = false } = {}) {
     const prefix = useDefaultServer
@@ -985,7 +1206,7 @@ export function createSiteTerminal({
           lockedElsewhere: status.lockedElsewhere,
         }));
 
-        bridge = spawn(
+        bridge = nodeSpawn(
           'python3',
           ['-u', PTY_BRIDGE_PATH, String(cols), String(rows), '--', 'tmux', '-L', socketName, 'attach-session', '-t', exactTarget],
           {
@@ -1047,7 +1268,151 @@ export function createSiteTerminal({
     })();
   }
 
+  /**
+   * Persist pasted image bytes to a private temp file and inject into the live tmux session:
+   * - If DISPLAY is set and size <= 3 MiB: load X11 clipboard via detached xclip, verify TARGETS,
+   *   and send raw Ctrl+V (`send-keys -H 16`).
+   * - Otherwise (no DISPLAY, > 3 MiB, or xclip unavailable/unhealthy): bracketed-paste `${filePath} `
+   *   via tmux `load-buffer` + `paste-buffer -d -p`.
+   */
+  async function pasteImage(imageBytes, mimeType, opts = {}) {
+    if (!Buffer.isBuffer(imageBytes)) {
+      throw createHttpError(400, 'imageBytes must be a Buffer');
+    }
+    if (imageBytes.length === 0) {
+      throw createHttpError(400, 'Image payload cannot be empty');
+    }
+    if (imageBytes.length > MAX_PASTE_IMAGE_BYTES) {
+      throw createHttpError(413, 'Image payload exceeds maximum size of 24 MiB');
+    }
+
+    const { mimeType: safeMime, ext } = normalizeImageMimeType(mimeType);
+
+    const execFileImpl = opts.execFile || defaultExecFile || nodeExecFile;
+    const spawnImpl = opts.spawn || defaultSpawn || nodeSpawn;
+    const pasteDir = opts.tmpDir || defaultTmpDir || DEFAULT_PASTE_TMP_DIR;
+    const killFn = opts.killProcessGroup || defaultKillProcessGroup || defaultKillPg;
+    const effectiveDisplay = opts.display !== undefined
+      ? opts.display
+      : (defaultDisplay !== undefined ? defaultDisplay : process.env.DISPLAY);
+    const hasDisplay = typeof effectiveDisplay === 'string' && effectiveDisplay.trim().length > 0;
+    const xclipLoadTimeoutMs = Number.isFinite(opts.xclipLoadTimeoutMs)
+      ? Math.max(50, opts.xclipLoadTimeoutMs)
+      : 1500;
+    const xclipSettleMs = Number.isFinite(opts.xclipSettleMs)
+      ? Math.max(0, opts.xclipSettleMs)
+      : 35;
+    const xclipProbeTimeoutMs = Number.isFinite(opts.xclipProbeTimeoutMs)
+      ? Math.max(50, opts.xclipProbeTimeoutMs)
+      : 600;
+    const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+
+    await fs.promises.mkdir(pasteDir, { recursive: true, mode: 0o700 });
+    await fs.promises.chmod(pasteDir, 0o700).catch(() => {});
+    await pruneOldPasteFiles(pasteDir, { nowMs });
+
+    const fileName = `img-${nowMs}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
+    const filePath = path.join(pasteDir, fileName);
+    await fs.promises.writeFile(filePath, imageBytes, { mode: 0o600 });
+    await fs.promises.chmod(filePath, 0o600).catch(() => {});
+
+    // xclip 0.13 deadlocks in X11 INCR mode when serving > XExtendedMaxRequestSize (~4 MiB)
+    // under concurrent SelectionRequests. Only load into X11 clipboard when strictly within
+    // single-shot bounds (<= 3 MiB), verify TARGETS responds promptly, and otherwise paste
+    // the lossless temp file path cleanly.
+    if (hasDisplay && imageBytes.length <= XCLIP_SAFE_MAX_BYTES) {
+      terminateTrackedXclip(killFn);
+      const xclipEnv = { ...process.env, DISPLAY: effectiveDisplay.trim() };
+      const loadedPgid = await new Promise((resolve) => {
+        try {
+          const child = spawnImpl(
+            'xclip',
+            ['-selection', 'clipboard', '-t', safeMime, '-i', filePath],
+            {
+              stdio: 'ignore',
+              detached: true,
+              env: xclipEnv,
+            },
+          );
+          const pid = Number.isInteger(child?.pid) && child.pid > 0 ? child.pid : null;
+          let settled = false;
+          const finish = (ok) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve(ok ? pid : null);
+          };
+          const timer = setTimeout(() => {
+            if (pid) {
+              try {
+                killFn(pid, 'SIGKILL');
+              } catch {
+                // ignore
+              }
+            }
+            finish(false);
+          }, xclipLoadTimeoutMs);
+          child.on('error', () => finish(false));
+          child.on('exit', (code) => finish(code === 0));
+          child.on('close', (code) => finish(code === 0));
+          child.unref?.();
+        } catch {
+          resolve(null);
+        }
+      });
+
+      if (loadedPgid !== null) {
+        trackXclipPgid(loadedPgid, killFn);
+        if (xclipSettleMs > 0) {
+          await sleep(xclipSettleMs);
+        }
+        const healthy = await probeXclipTargets(spawnImpl, safeMime, {
+          timeoutMs: xclipProbeTimeoutMs,
+          env: xclipEnv,
+        });
+        if (healthy) {
+          await runExecFile(
+            execFileImpl,
+            'tmux',
+            ['-L', socketName, 'send-keys', '-t', exactTarget, '-H', '16'],
+            { timeout: 5000, encoding: 'utf8' },
+          );
+          return { ok: true, mode: 'clipboard', path: filePath };
+        }
+        // Clipboard owner hung or was rejected — clean up and fall back to file path
+        terminateTrackedXclip(killFn);
+      }
+    }
+
+    const bufferName = `_tp_img_${crypto.randomBytes(6).toString('hex')}`;
+    await runTmuxWithStdin(
+      spawnImpl,
+      ['-L', socketName, 'load-buffer', '-b', bufferName, '-'],
+      `${filePath} `,
+      8000,
+    );
+    try {
+      await runExecFile(
+        execFileImpl,
+        'tmux',
+        ['-L', socketName, 'paste-buffer', '-d', '-p', '-b', bufferName, '-t', exactTarget],
+        { timeout: 5000, encoding: 'utf8' },
+      );
+    } catch (err) {
+      await runExecFile(
+        execFileImpl,
+        'tmux',
+        ['-L', socketName, 'delete-buffer', '-b', bufferName],
+        { timeout: 3000, encoding: 'utf8' },
+      ).catch(() => {});
+      throw err;
+    }
+
+    return { ok: true, mode: 'path', path: filePath };
+  }
+
   function shutdown() {
+    terminateTrackedXclip();
     // Detach all active WebSocket/PTY bridges while keeping `trainmon_site_ai` tmux session alive across restarts!
     for (const c of Array.from(clients)) {
       c.close(1001, 'server restarting');
@@ -1059,7 +1424,9 @@ export function createSiteTerminal({
     restartSession,
     getStatus,
     detectConversationId,
+    pasteImage,
     handleUpgrade,
     shutdown,
+    dispose: shutdown,
   };
 }

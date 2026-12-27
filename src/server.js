@@ -21,7 +21,11 @@ import {
   queryPaneReadOnly,
 } from './ai_querier.js';
 import { createSiteAssistant } from './site_assistant.js';
-import { createSiteTerminal } from './site_terminal.js';
+import {
+  createSiteTerminal,
+  MAX_PASTE_IMAGE_BYTES,
+  normalizeImageMimeType,
+} from './site_terminal.js';
 import {
   buildCompressedEntry,
   createSseWriter,
@@ -43,6 +47,7 @@ const __dirname = path.dirname(__filename);
 
 const DEFAULT_PUBLIC_DIR = path.join(PROJECT_ROOT, 'public');
 const MAX_JSON_BODY_BYTES = 2 * 1024 * 1024;
+const MAX_IMAGE_JSON_BODY_BYTES = 36 * 1024 * 1024;
 const HOST_NAME_RE = /^[a-zA-Z0-9._:@-]+$/;
 
 const MIME_TYPES = {
@@ -464,8 +469,16 @@ function sendJson(res, statusCode, payload, opts = {}) {
   sendCompressedJson(res.req, res, statusCode, payload, opts);
 }
 
-function readJsonBody(req) {
+function readJsonBody(req, maxBytes = MAX_JSON_BODY_BYTES) {
+  const limitBytes = Number.isFinite(maxBytes) && maxBytes > 0 ? maxBytes : MAX_JSON_BODY_BYTES;
   return new Promise((resolve, reject) => {
+    const declaredLength = Number(req.headers?.['content-length']);
+    if (Number.isFinite(declaredLength) && declaredLength > limitBytes) {
+      req.resume();
+      reject(Object.assign(new Error('Request body too large'), { statusCode: 413 }));
+      return;
+    }
+
     const chunks = [];
     let total = 0;
     let settled = false;
@@ -473,10 +486,11 @@ function readJsonBody(req) {
     req.on('data', (chunk) => {
       if (settled) return;
       total += chunk.length;
-      if (total > MAX_JSON_BODY_BYTES) {
+      if (total > limitBytes) {
         settled = true;
+        chunks.length = 0;
+        req.resume();
         reject(Object.assign(new Error('Request body too large'), { statusCode: 413 }));
-        req.destroy();
         return;
       }
       chunks.push(chunk);
@@ -3060,6 +3074,58 @@ export function createAppServer(opts = {}) {
       });
     }
 
+    // POST /api/assistant/terminal/paste-image — paste an image into the live agy PTY tmux terminal
+    if (method === 'POST' && pathname === '/api/assistant/terminal/paste-image') {
+      const body = await readJsonBody(req, MAX_IMAGE_JSON_BODY_BYTES);
+      const rawMimeType = typeof body.mimeType === 'string' ? body.mimeType.trim() : '';
+      if (!rawMimeType) {
+        return sendJson(res, 400, { ok: false, error: 'mimeType must be a non-empty string' });
+      }
+      const { mimeType: normalizedMime } = normalizeImageMimeType(rawMimeType);
+
+      if (typeof body.dataBase64 !== 'string' || !body.dataBase64.trim()) {
+        return sendJson(res, 400, { ok: false, error: 'dataBase64 must be a non-empty string' });
+      }
+
+      let rawBase64 = body.dataBase64.trim();
+      const dataUrlMatch = rawBase64.match(/^data:[^,]*;base64,(.*)$/is);
+      if (dataUrlMatch) {
+        rawBase64 = dataUrlMatch[1];
+      }
+      const cleanedBase64 = rawBase64.replace(/\s+/g, '');
+      if (
+        !cleanedBase64
+        || cleanedBase64.length % 4 === 1
+        || !/^[A-Za-z0-9+/]+={0,2}$/.test(cleanedBase64)
+      ) {
+        return sendJson(res, 400, { ok: false, error: 'dataBase64 is not valid base64' });
+      }
+
+      const estimatedBytes = Math.floor((cleanedBase64.length * 3) / 4);
+      if (estimatedBytes > MAX_PASTE_IMAGE_BYTES + 16) {
+        return sendJson(res, 413, { ok: false, error: 'Image payload exceeds maximum size of 24 MiB' });
+      }
+
+      const bytes = Buffer.from(cleanedBase64, 'base64');
+      if (bytes.length === 0) {
+        return sendJson(res, 400, { ok: false, error: 'Image payload cannot be empty' });
+      }
+      if (bytes.length > MAX_PASTE_IMAGE_BYTES) {
+        return sendJson(res, 413, { ok: false, error: 'Image payload exceeds maximum size of 24 MiB' });
+      }
+
+      if (typeof siteTerminal.pasteImage !== 'function') {
+        return sendJson(res, 500, { ok: false, error: 'Terminal image paste is not supported' });
+      }
+
+      const result = await siteTerminal.pasteImage(bytes, normalizedMime);
+      return sendJson(res, 200, {
+        ok: true,
+        mode: result?.mode,
+        path: result?.path,
+      });
+    }
+
     // POST /api/assistant/restart — restart Training Pulse backend via detached scripts/start.sh restart
     if (method === 'POST' && pathname === '/api/assistant/restart') {
       sendJson(res, 200, { ok: true, restarting: true });
@@ -3106,6 +3172,9 @@ export function createAppServer(opts = {}) {
           return;
         }
         const statusCode = Number(err?.statusCode) || (err instanceof Error && /must be|required|cannot be empty/i.test(err.message) ? 400 : 500);
+        if (statusCode === 413) {
+          res.setHeader('Connection', 'close');
+        }
         sendJson(res, statusCode, { ok: false, error: err?.message || 'Internal Server Error' });
       });
       return;
